@@ -1,2 +1,163 @@
-# adaptive-water-sensor
-ESP32-based adaptive water quality monitoring system using pH, turbidity, TDS, and temperature sensors, with machine learning, automated valve control, Flutter, and Firebase.
+# Adaptive Water Sensor
+
+An ESP32-based adaptive water quality monitoring system that monitors pH, turbidity, Total Dissolved Solids (TDS), and water temperature. The system integrates adaptive baseline modelling, anomaly detection, machine learning, sensor fusion, and automated decision-making to support water quality monitoring and water flow control.
+
+## Project Overview
+
+Adaptive Water Sensor is an Internet of Things (IoT) project designed to monitor water quality through multiple sensors and analyze measurement data using adaptive algorithms and machine learning techniques.
+
+The system uses an ESP32 as its main microcontroller to collect sensor readings, process data, communicate with Firebase Realtime Database, and control two solenoid valves through a relay module.
+
+A Flutter-based Android application is planned to provide real-time monitoring, historical data visualization, and remote control.
+
+## Key Features
+
+- **Multi-Sensor Monitoring:** Measures pH, turbidity, TDS, and water temperature.
+- **Adaptive Baseline Modelling:** Uses Exponentially Weighted Moving Average (EWMA) to update sensor baselines.
+- **Anomaly Detection:** Combines threshold checking, Rate of Change (RoC), and Isolation Forest.
+- **Water Quality Classification:** Uses Random Forest to classify water quality conditions.
+- **Weighted Sensor Fusion:** Combines information from multiple sensor readings.
+- **Confidence Score:** Evaluates the confidence of classification results.
+- **Automated Decision-Making:** Implements STORE, DELAY, and REJECT decision modes.
+- **Automated Valve Control:** Controls two 12V solenoid valves using a 4-channel relay module.
+- **Cloud Integration:** Uses Firebase Realtime Database for data storage and communication.
+- **Mobile Application:** Provides an Android monitoring and control interface using Flutter.
+
+## Hardware Components
+
+| Component | Quantity | Description |
+|---|---:|---|
+| ESP32 Dev Module | 1 | Main microcontroller |
+| E-201-C pH Probe + PH-4502C | 1 | pH measurement |
+| Optical Turbidity Sensor | 1 | Water turbidity measurement |
+| Gravity Analog TDS Sensor (SEN0244) | 1 | Total Dissolved Solids measurement |
+| DS18B20 Waterproof | 1 | Water temperature measurement |
+| 12V 4-Channel Relay Module | 1 | Solenoid valve control |
+| 12V Solenoid Valve (1/4 inch) | 2 | Water flow control |
+
+### Relay Configuration
+
+The system uses one 12V 4-channel relay module.
+
+- Channel 1: Solenoid Valve 1 (in use).
+- Channel 2: Solenoid Valve 2 (in use).
+- Channel 3: Reserved for future development.
+- Channel 4: Reserved for future development.
+
+## Power Supply
+
+The current prototype uses two separate power sources without a DC-DC buck converter.
+
+| Power Source | Voltage | Connected Components |
+|---|---:|---|
+| USB Micro | 5V | ESP32 and sensor power distribution according to sensor requirements |
+| DC Power Supply | 12V | Relay module and two solenoid valves |
+
+The two power sources are kept separate. Signal connections between the ESP32 and relay module follow the electrical requirements of the relay module.
+
+## System Architecture
+
+The system consists of the following main stages:
+
+1. **Sensor Data Acquisition:** Collects pH, turbidity, TDS, and temperature readings.
+2. **Adaptive Baseline Modelling:** Updates sensor reference values using EWMA.
+3. **Initial Anomaly Screening:** Checks sensor thresholds and Rate of Change (RoC).
+4. **Anomaly Detection:** Identifies abnormal measurement patterns using Isolation Forest.
+5. **Water Quality Classification:** Classifies water conditions using Random Forest.
+6. **Sensor Fusion:** Combines sensor information through Weighted Sensor Fusion.
+7. **Confidence Evaluation:** Calculates the confidence of classification results.
+8. **Decision Engine:** Determines STORE, DELAY, or REJECT actions.
+9. **Cloud Communication:** Sends measurement data and control information to Firebase.
+10. **Automated Control:** Controls the solenoid valves through the relay module.
+11. **Mobile Monitoring:** Displays monitoring information through the Flutter Android application.
+
+## Algorithms & Methods
+
+| Algorithm / Method | Function |
+|---|---|
+| EWMA | Adaptive baseline estimation |
+| Threshold Detection | Checks readings against configured limits |
+| Rate of Change (RoC) | Detects sudden changes in sensor readings |
+| Isolation Forest | Detects anomalous data patterns |
+| Random Forest | Classifies water quality conditions |
+| Weighted Sensor Fusion | Combines information from multiple sensors |
+| Confidence Score | Evaluates classification confidence |
+| Decision Engine | Determines STORE, DELAY, or REJECT decisions |
+
+Machine learning models will be developed, trained, and evaluated using collected sensor data. Their implementation will be adapted to the computational capabilities of the ESP32 and the system architecture.
+
+## Firebase Realtime Database
+
+Firebase Realtime Database is used to store sensor readings, historical records, and valve control commands.
+
+Proposed database structure:
+
+```text
+AdaptiveWaterSensor/
+│
+├── latest/
+│   ├── pH
+│   ├── turbidity
+│   ├── tds
+│   ├── temperature
+│   └── timestamp
+│
+├── history/
+│   ├── record_1/
+│   │   ├── pH
+│   │   ├── turbidity
+│   │   ├── tds
+│   │   ├── temperature
+│   │   └── timestamp
+│   │
+│   └── record_2/
+│       └── ...
+│
+└── control/
+    ├── valve_1
+    └── valve_2
+```
+
+- `latest`: Stores the most recent sensor readings.
+- `history`: Stores historical sensor measurements for analysis and visualization.
+- `control`: Stores valve control commands.
+
+## Software & Technologies
+
+- **Arduino IDE / C++** – ESP32 firmware development.
+- **Python** – Dataset processing, machine learning development, and model training.
+- **Firebase Realtime Database** – Cloud data storage and communication.
+- **Flutter / Dart** – Android application development.
+
+## Development Status
+
+**Status: Under Development**
+
+The project is being developed progressively through the following stages:
+
+- [ ] Hardware integration and sensor calibration.
+- [ ] ESP32 firmware development.
+- [ ] Sensor data acquisition and testing.
+- [ ] Firebase Realtime Database integration.
+- [ ] Historical data collection and dataset preparation.
+- [ ] Adaptive baseline and anomaly detection implementation.
+- [ ] Machine learning model development and evaluation.
+- [ ] Automated relay and solenoid valve control.
+- [ ] Flutter Android application development.
+- [ ] Full system integration and testing.
+
+## Research Reference
+
+This project is inspired by the following research:
+
+Aggarwal, A., Khajuria, K., Jha, A., & Sinha, J. K. (2026). Adaptive multi-sensor water quality monitoring system with anomaly-filtered baseline modelling and autonomous decision control. *Journal of Water Process Engineering, 92*, 110769.
+
+**DOI:** https://doi.org/10.1016/j.jwpe.2026.110769
+
+The research provides a methodological reference for adaptive baseline modelling, anomaly detection, sensor fusion, machine learning classification, and autonomous decision-making.
+
+The hardware configuration and implementation are adapted to the available components and requirements of this project.
+
+---
+
+*Adaptive Water Sensor — An IoT-based approach to adaptive water quality monitoring and automated control.*
