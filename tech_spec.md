@@ -1,220 +1,324 @@
-# Technical Specification — Adaptive Water Sensor
-
-**Project Name:** Adaptive Water Sensor  
-**Project Type:** Internet of Things (IoT)  
-**Platform:** ESP32 + Flutter + Firebase  
-**Document Type:** Technical Specification for AI Coding Agents  
-**Status:** Initial Development
-
----
+# Adaptive Water Sensor — Technical Specification
 
 ## 1. Project Overview
 
-Adaptive Water Sensor is an ESP32-based water quality monitoring and adaptive control system.
+**Project Title:**  
+Rancang Bangun Sistem Pemantauan Kualitas Air Adaptif Berbasis ESP32 dengan Deteksi Anomali dan Pengambilan Keputusan Otomatis.
 
-The system monitors four water quality parameters:
+Adaptive Water Sensor is an IoT-based water quality monitoring and automatic water-routing system. It measures water quality using multiple sensors, analyzes the collected measurements, detects abnormal conditions, and determines whether water should be stored, rejected, or temporarily delayed for further evaluation.
 
-- pH
-- Turbidity
-- Total Dissolved Solids (TDS)
-- Water Temperature
-
-The collected sensor readings are processed to identify abnormal measurements and evaluate water quality conditions.
-
-The system is designed to integrate adaptive baseline modeling, anomaly detection, machine learning, sensor fusion, and automated decision-making.
-
-A Flutter Android application provides real-time monitoring and access to historical sensor data. Firebase Realtime Database acts as the communication layer between the ESP32 device and the mobile application.
-
-The system also controls two 12V solenoid valves based on the decision-making process.
+The ESP32 is responsible for sensor acquisition and physical actuator control. Firebase Realtime Database is used for data communication and storage, while the Flutter application provides monitoring and manual request functionality.
 
 ### 1.1 Main Objectives
 
-1. Monitor water quality using multiple sensors.
-2. Collect and store sensor measurements.
-3. Detect abnormal sensor readings and potential water quality anomalies.
-4. Apply adaptive algorithms and machine learning for data analysis.
-5. Make automated decisions based on sensor conditions.
-6. Control water flow through two solenoid valves.
-7. Display real-time and historical information through a Flutter application.
+- Monitor water quality using pH, turbidity, TDS, and temperature sensors.
+- Collect and store sensor measurements.
+- Detect abnormal readings and potential anomalies.
+- Apply adaptive analysis and classification methods.
+- Determine one of three system decisions: `STORE`, `DELAY`, or `REJECT`.
+- Automatically control two solenoid valves.
+- Provide real-time monitoring through a Flutter Android application.
 
 ---
 
-## 2. System Architecture
+## 2. Hardware Specification
+
+### 2.1 Main Components
+
+| Component | Quantity | Specification / Function |
+|---|---:|---|
+| ESP32 Dev Module | 1 | Main microcontroller |
+| pH Sensor | 1 | E-201-C probe with PH-4502C analog interface |
+| Turbidity Sensor | 1 | Analog optical turbidity sensor |
+| TDS Sensor | 1 | Gravity Analog TDS Sensor SEN0244 |
+| Temperature Sensor | 1 | Waterproof DS18B20 |
+| 4-Channel Relay Module | 1 | Controls the two solenoid valves |
+| Solenoid Valve 1 | 1 | 2W-025-08, DC 12V, 1/4 inch |
+| Solenoid Valve 2 | 1 | 2W-025-08, DC 12V, 1/4 inch |
+| DC 12V Power Supply | 1 | Supplies relay and solenoid valve circuits |
+| USB Micro 5V Supply | 1 | Supplies ESP32 and its low-voltage circuit |
+
+The system initially uses only two relay channels. The remaining two channels are reserved for future use.
+
+### 2.2 Solenoid Valve Specification
+
+Both solenoid valves have the same visible label and model:
+
+| Parameter | Specification |
+|---|---|
+| Model | 2W-025-08 |
+| Rated Voltage | DC 12V |
+| Pipe Size | 1/4 inch |
+| Operating Temperature | -5°C to 80°C |
+| Minimum Pressure | 0 kg/cm² |
+| Maximum Pressure | 10 kg/cm² |
+| Quantity | 2 |
+
+**Provisional valve type: Normally Closed (NC).**
+
+The NC assumption is based on the commonly specified operating characteristics of the 2W-025-08 valve model. The physical units have not yet been electrically tested or independently verified.
+
+Expected operation under this assumption:
+
+- Coil without power: valve CLOSED.
+- Coil supplied with 12V DC: valve OPEN.
+
+If the actual valve behavior differs, the electrical control mapping must be revised.
+
+### 2.3 Valve Responsibilities
+
+| Valve | Name | Responsibility |
+|---|---|---|
+| Valve 1 | Storage Valve | Routes accepted water to the storage container |
+| Valve 2 | Drainage Valve | Routes rejected water to the drainage outlet |
+
+The two valves must not be commanded OPEN simultaneously.
+
+### 2.4 Relay Module Specification
+
+The installed module is a 4-channel relay board with the following visible components and markings:
+
+| Parameter | Identification |
+|---|---|
+| Relay model | Songle SRD-12VDC-SL-C |
+| Relay coil voltage | 12V DC |
+| Number of channels | 4 |
+| Input isolation components | Optocouplers visible on PCB |
+| Control pins | GND, IN1, IN2, IN3, IN4, VCC |
+| Relay supply connection | JD-VCC |
+| Jumper | JD-VCC / VCC jumper |
+
+Channel allocation:
+
+| Relay Channel | Input | Connected Device |
+|---|---|---|
+| K1 | IN1 | Valve 1 — Storage |
+| K2 | IN2 | Valve 2 — Drainage |
+| K3 | IN3 | Reserved |
+| K4 | IN4 | Reserved |
+
+**Relay trigger polarity is currently unverified.**
+
+Do not assume Active LOW or Active HIGH until the exact board behavior has been confirmed.
+
+The module's compatibility with 3.3V ESP32 GPIO signals also remains unverified.
+
+The JD-VCC/VCC jumper must remain in its current position until the module's power requirements and isolation configuration are confirmed. Do not change the jumper configuration based solely on generic 4-channel relay diagrams.
+
+### 2.5 Power Architecture
+
+The initial design uses two separate power sources:
+
+1. USB Micro 5V supply for the ESP32 and its low-voltage circuit.
+2. DC 12V supply for the relay module and solenoid valve circuit.
+
+A buck converter is not included in the current cost-saving design.
+
+Important electrical constraints:
+
+- Never connect 12V directly to an ESP32 GPIO, 3V3, or 5V pin.
+- Do not connect the positive outputs of the 5V and 12V supplies together.
+- The relay input ground/reference arrangement must follow the actual module circuit.
+- A common ground may be required depending on the input isolation configuration.
+- Verify relay input voltage compatibility before connecting ESP32 GPIO pins.
+- Confirm the valve coil current and relay contact suitability before final wiring.
+- Provide suitable protection for inductive loads and observe the power supply's current capacity.
+- Do not operate exposed mains wiring during assembly or testing.
+
+The exact wiring diagram, GPIO assignments, and electrical output levels are pending hardware verification.
+
+### 2.6 Sensor Electrical Constraints
+
+ESP32 GPIO and ADC pins are not 5V tolerant.
+
+- Verify the PH-4502C analog output voltage before connecting it to the ESP32 ADC.
+- Verify the turbidity sensor output voltage before connecting it to the ESP32 ADC.
+- Ensure the TDS sensor output remains within the ESP32 ADC input range.
+- Use an appropriate voltage divider or signal-conditioning circuit where required.
+- DS18B20 requires a suitable data pull-up arrangement, typically 4.7 kΩ, subject to the actual module and wiring.
+
+Sensor calibration coefficients and final GPIO assignments must be documented after hardware testing.
+
+---
+
+## 3. System Architecture
 
 The system consists of three primary components:
 
-1. ESP32 Hardware and Firmware
-2. Firebase Realtime Database
-3. Flutter Android Application
+1. ESP32 firmware.
+2. Firebase Realtime Database.
+3. Flutter Android application.
 
-### 2.1 Architecture Overview
+### 3.1 ESP32 Responsibilities
 
-```text
-+--------------------------------------+
-|              WATER SENSORS           |
-|                                      |
-|  pH | Turbidity | TDS | Temperature  |
-+------------------+-------------------+
-                   |
-                   v
-+--------------------------------------+
-|               ESP32                  |
-|                                      |
-|  1. Sensor Data Acquisition           |
-|  2. Data Validation                   |
-|  3. Adaptive Baseline Modeling        |
-|  4. Anomaly Detection                 |
-|  5. Sensor Fusion                     |
-|  6. Decision Engine                   |
-|  7. Relay and Valve Control           |
-+------------------+-------------------+
-                   |
-                   | Wi-Fi
-                   v
-+--------------------------------------+
-|       Firebase Realtime Database     |
-|                                      |
-|  latest/                             |
-|  history/                            |
-|  control/                            |
-+------------------+-------------------+
-                   |
-                   | Internet
-                   v
-+--------------------------------------+
-|        Flutter Android Application   |
-|                                      |
-|  1. Real-Time Monitoring              |
-|  2. Historical Measurements           |
-|  3. Water Quality Status              |
-|  4. System Control Status             |
-+--------------------------------------+
-```
+The ESP32 is the main controller and authority for physical actuator operation.
 
-### 2.2 Component Responsibilities
+Responsibilities:
 
-| Component | Responsibility |
-|---|---|
-| ESP32 | Sensor acquisition, local processing, decision-making, and valve control |
-| Sensors | Measure water quality parameters |
-| Relay Module | Switch the 12V solenoid valves |
-| Firebase | Store measurements and synchronize system data |
-| Flutter | Display monitoring data and system status |
+- Read pH, turbidity, TDS, and temperature sensors.
+- Process and validate sensor readings.
+- Perform the configured anomaly screening and decision logic.
+- Determine `STORE`, `DELAY`, or `REJECT`.
+- Control both solenoid valves locally.
+- Upload current sensor measurements to Firebase.
+- Store measurement history.
+- Publish the current decision and commanded valve states.
+- Receive and validate manual requests from Flutter.
+- Maintain safe actuator behavior when Firebase connectivity is lost.
 
-The ESP32 must remain responsible for physical valve control. The mobile application must not directly control relay GPIO pins.
+Physical valve control must not depend on Flutter being connected.
+
+### 3.2 Firebase Responsibilities
+
+Firebase Realtime Database is used for:
+
+- Latest sensor measurements.
+- Historical sensor measurements.
+- Current system decision.
+- Commanded valve states.
+- Manual requests from Flutter.
+
+Firebase is not the direct actuator controller. ESP32 validates and executes all physical control decisions.
+
+### 3.3 Flutter Responsibilities
+
+The Flutter application provides:
+
+- Latest sensor readings.
+- Sensor measurement history.
+- Current decision status.
+- Decision reason.
+- Valve commanded states.
+- Manual request interface.
+- Connectivity and system status information.
+
+Flutter may submit a manual request, but it must never directly write physical valve command states.
 
 ---
 
-## 3. Hardware Specification
+## 4. Valve Control and Decision Logic
 
-### 3.1 Main Hardware Components
+### 4.1 Decision Definitions
 
-| Component | Model / Type | Quantity |
-|---|---|---:|
-| Microcontroller | ESP32 Dev Module | 1 |
-| pH Sensor | E-201-C BNC Probe | 1 |
-| pH Interface | PH-4502C Analog Interface | 1 |
-| Turbidity Sensor | Analog Optical Turbidity Sensor | 1 |
-| TDS Sensor | Gravity Analog TDS Sensor SEN0244 | 1 |
-| Temperature Sensor | Waterproof DS18B20 | 1 |
-| Relay Module | 12V 4-Channel Relay Module | 1 |
-| Solenoid Valve | 12V, 1/4-inch | 2 |
-| Power Supply | 12V DC Power Supply | 1 |
+The system has three decision states:
 
-### 3.2 Relay Channel Allocation
+| Decision | Meaning |
+|---|---|
+| STORE | Water is accepted for storage |
+| DELAY | Water requires temporary evaluation or waiting |
+| REJECT | Water is rejected and routed to drainage |
 
-Only two relay channels are initially used.
+### 4.2 Required Valve Logic
 
-| Relay Channel | Connected Device | Purpose |
+The following logical behavior is mandatory:
+
+| System Decision | Valve 1 — Storage | Valve 2 — Drainage |
 |---|---|---|
-| CH1 | Solenoid Valve 1 | Water flow control |
-| CH2 | Solenoid Valve 2 | Water flow control |
-| CH3 | Unused | Reserved |
-| CH4 | Unused | Reserved |
+| STORE | OPEN | CLOSED |
+| REJECT | CLOSED | OPEN |
+| DELAY | CLOSED | CLOSED |
 
-CH3 and CH4 must not be assigned additional functions without explicit project requirements.
+This logical mapping must not be changed during implementation without an explicit design revision.
 
-### 3.3 Power Architecture
+### 4.3 Provisional Electrical Mapping
 
-The system currently uses two separate power sources.
+Under the provisional NC valve assumption:
 
-**Power Source 1 — ESP32**
+| Valve Command | Expected Coil State | Expected Physical State |
+|---|---|---|
+| OPEN | 12V energized | OPEN |
+| CLOSED | 12V de-energized | CLOSED |
 
-- USB Micro-B 5V power supply.
-- Powers the ESP32 development board.
-- Sensors receive power according to their respective voltage requirements.
+The relay contacts must be wired so that the valve receives the correct 12V supply when its relay channel is activated.
 
-**Power Source 2 — Actuator System**
+The exact COM, NO, and NC terminal selection depends on the verified relay behavior and wiring arrangement.
 
-- 12V DC power supply.
-- Powers the 12V relay module.
-- Supplies power to the two 12V solenoid valves through relay contacts.
+The GPIO HIGH/LOW values cannot yet be finalized because relay trigger polarity is unverified.
 
-**Important Electrical Constraints:**
+### 4.4 STORE Operation
 
-- Do not connect the 12V positive supply directly to ESP32 pins.
-- Do not connect 12V to sensor analog outputs or ESP32 ADC pins.
-- Verify sensor output voltage before connecting analog signals to the ESP32.
-- ESP32 GPIO and ADC pins must remain within their electrical limits.
-- Check whether the relay input circuit requires a common ground reference with the ESP32.
-- Never connect the 5V and 12V positive rails together.
-- Verify relay contact ratings and solenoid current requirements.
-- Do not assume that the relay module is active-HIGH or active-LOW. Verify its actual behavior before implementation.
-- Do not add a buck converter unless the hardware design is explicitly revised.
+When the decision is `STORE`:
 
-### 3.4 Sensor Interface Considerations
+1. Ensure Valve 2 is CLOSED.
+2. Ensure the drainage path is not energized.
+3. Open Valve 1.
+4. Publish the decision and commanded valve states to Firebase.
 
-**pH Sensor**
+Expected final state:
 
-- Probe: E-201-C.
-- Interface: PH-4502C.
-- Output: Analog voltage.
-- Requires calibration before pH measurements can be considered reliable.
+- Valve 1: OPEN.
+- Valve 2: CLOSED.
 
-**Turbidity Sensor**
+### 4.5 REJECT Operation
 
-- Analog optical sensor.
-- Output: Analog voltage.
-- Requires calibration and an appropriate conversion method to obtain meaningful turbidity measurements.
+When the decision is `REJECT`:
 
-**TDS Sensor**
+1. Ensure Valve 1 is CLOSED.
+2. Ensure the storage path is not energized.
+3. Open Valve 2.
+4. Publish the decision and commanded valve states to Firebase.
 
-- Model: Gravity Analog TDS Sensor SEN0244.
-- Output: Analog voltage.
-- TDS calculation should consider temperature compensation where applicable.
+Expected final state:
 
-**Temperature Sensor**
+- Valve 1: CLOSED.
+- Valve 2: OPEN.
 
-- Model: Waterproof DS18B20.
-- Digital OneWire communication.
-- Typically requires a 4.7 kΩ pull-up resistor between the data line and its supply voltage.
+### 4.6 DELAY Operation
 
-Do not invent GPIO pin assignments. Ask for the confirmed wiring diagram or hardware pin allocation before implementing final pin definitions.
+`DELAY` is the locally enforced safe state.
 
----
+When the decision becomes `DELAY`:
 
-## 4. Software Technology Stack
+1. ESP32 immediately commands Valve 1 CLOSED.
+2. ESP32 immediately commands Valve 2 CLOSED.
+3. Do not wait for Firebase communication.
+4. Reject any Flutter manual request that attempts to open either valve.
+5. Keep both valves closed throughout DELAY.
+6. When DELAY ends, perform a fresh sensor evaluation before selecting a new decision.
+7. Do not automatically reopen a valve merely because the DELAY timer or waiting condition has ended.
 
-| Layer | Technology |
-|---|---|
-| ESP32 Firmware | C++ |
-| Firmware Development Environment | Arduino IDE |
-| Mobile Application | Flutter |
-| Mobile Programming Language | Dart |
-| Backend / Data Storage | Firebase Realtime Database |
-| Wireless Communication | Wi-Fi |
-| Machine Learning Development | Python |
-| Version Control | Git and GitHub |
+Expected final state:
 
-### 4.1 Development Boundaries
+- Valve 1: CLOSED.
+- Valve 2: CLOSED.
 
-- The mobile application is Android-focused.
-- Flutter is used for the mobile application only.
-- No web dashboard is included in the current project scope.
-- Firebase Realtime Database is the primary data synchronization service.
-- ESP32 performs physical actuator control.
-- Python may be used for dataset processing, model training, and evaluation.
-- Do not introduce Laravel, Node.js backend services, or additional databases unless explicitly requested.
+The DELAY safe state must remain locally enforceable when Firebase is disconnected.
+
+### 4.7 Break-Before-Make Switching
+
+When changing between STORE and REJECT:
+
+- Close the currently open valve first.
+- Allow a configurable transition delay.
+- Open the target valve only after the previous valve has been commanded CLOSED.
+- Never intentionally energize both valve coils simultaneously.
+
+The transition delay must be determined during hardware testing.
+
+### 4.8 Logical State vs Electrical State
+
+The software must distinguish between:
+
+- Logical valve command: OPEN or CLOSED.
+- Relay input level: HIGH or LOW.
+- Relay contact state: COM connected to NO or NC.
+- Physical valve state: OPEN or CLOSED.
+
+A Firebase value of `commanded_state: true` means the valve is commanded OPEN. It does not mean the GPIO must be HIGH.
+
+The current hardware does not include valve-position feedback sensors. Therefore, the application must not claim that the physical valve position has been independently confirmed.
+
+### 4.9 Startup Behavior
+
+At startup:
+
+1. Initialize actuator control outputs using the verified electrical polarity.
+2. Command both valves CLOSED.
+3. Initialize sensor acquisition.
+4. Establish Firebase connectivity when available.
+5. Begin normal decision processing only after required initialization and sensor validation.
+
+The electrical initialization sequence cannot be finalized until relay trigger polarity and valve behavior are verified.
 
 ---
 
@@ -222,475 +326,419 @@ Do not invent GPIO pin assignments. Ask for the confirmed wiring diagram or hard
 
 The initial database structure is:
 
-```json
-{
-  "AdaptiveWaterSensor": {
-    "latest": {
-      "pH": 7.0,
-      "turbidity": 10.0,
-      "tds": 150.0,
-      "temperature": 25.0,
-      "timestamp": 0
-    },
-    "history": {
-      "record_1": {
-        "pH": 7.0,
-        "turbidity": 10.0,
-        "tds": 150.0,
-        "temperature": 25.0,
-        "timestamp": 0
-      }
-    },
-    "control": {
-      "valve_1": false,
-      "valve_2": false
-    }
-  }
-}
+```text
+AdaptiveWaterSensor/
+├── latest/
+│   ├── pH
+│   ├── turbidity
+│   ├── tds
+│   ├── temperature
+│   └── timestamp
+│
+├── history/
+│   └── {push_id}/
+│       ├── pH
+│       ├── turbidity
+│       ├── tds
+│       ├── temperature
+│       └── timestamp
+│
+└── control/
+    ├── decision/
+    │   ├── status
+    │   ├── reason
+    │   └── timestamp
+    │
+    ├── valves/
+    │   ├── valve_1/
+    │   │   └── commanded_state
+    │   └── valve_2/
+    │       └── commanded_state
+    │
+    └── manual_request/
+        ├── enabled
+        ├── valve_1
+        ├── valve_2
+        ├── requested_at
+        └── requested_by
 ```
 
-The numerical values above are illustrative examples, not actual sensor measurements or approved water quality thresholds.
+### 5.1 Data Types
 
-### 5.1 Database Responsibilities
+| Field | Type | Description |
+|---|---|---|
+| pH | Number | pH measurement |
+| turbidity | Number | Turbidity measurement |
+| tds | Number | TDS measurement |
+| temperature | Number | Temperature measurement |
+| timestamp | Number | Unix timestamp in milliseconds |
+| status | String | STORE, DELAY, or REJECT |
+| reason | String | Decision explanation |
+| commanded_state | Boolean | true = OPEN, false = CLOSED |
+| enabled | Boolean | Manual request enabled flag |
+| valve_1 | Boolean | Requested state for Valve 1 |
+| valve_2 | Boolean | Requested state for Valve 2 |
+| requested_at | Number | Request timestamp |
+| requested_by | String | Requesting user identifier |
 
-**latest/**
+Sensor readings must be stored as numeric values, not strings.
 
-Stores the most recent sensor measurements.
+### 5.2 Data Write Rules
 
-The ESP32 updates this node whenever a new valid measurement is published.
+- `latest`: ESP32 uses `set()` to overwrite current readings.
+- `history`: ESP32 uses `push()` to append one record per completed measurement cycle.
+- `control/decision`: ESP32 writes the current decision.
+- `control/valves`: ESP32 writes commanded valve states.
+- `control/manual_request`: Flutter writes manual requests.
+- Flutter must never write directly to `control/valves`.
 
-**history/**
+Avoid duplicate history records caused solely by Firebase reconnection.
 
-Stores timestamped measurement records.
+### 5.3 Manual Request Validation
 
-Each record should have a unique key to prevent previous measurements from being overwritten.
+ESP32 must validate all incoming manual requests.
 
-**control/**
+Rules:
 
-Stores the commanded state of each solenoid valve.
+- Reject requests that attempt to open both valves simultaneously.
+- Reject any request to open a valve while the system is in DELAY.
+- Never allow Flutter to bypass local DELAY enforcement.
+- Do not execute malformed or incomplete requests.
+- Record or acknowledge the result of processed requests.
+- ESP32 remains the authority for physical actuation.
 
-- `true`: Open command.
-- `false`: Close command.
+The complete manual override policy for STORE and REJECT must be defined separately before implementation.
 
-The stored command represents the requested valve state, not verified physical valve feedback.
+### 5.4 Authentication and Security
 
-### 5.2 Data Consistency
-
-- Use consistent parameter names across firmware, Firebase, and Flutter.
-- Use numeric values for sensor measurements.
-- Use Unix timestamps in milliseconds unless another format is explicitly agreed upon.
-- Handle missing, null, invalid, and disconnected data safely.
-- Do not display fabricated sensor values when Firebase data is unavailable.
-- Avoid creating duplicate history records during network reconnection.
+- Use authenticated Firebase access.
+- Keep ESP32 and Flutter credentials appropriately separated.
+- Do not store administrator or service-account private keys in firmware.
+- Configure database rules to prevent unauthorized writes.
+- Flutter users must not be granted unrestricted write access to valve command paths.
 
 ---
 
-## 6. Firmware Specification
+## 6. Software Technology Stack
 
-The ESP32 firmware is responsible for sensor acquisition, data processing, decision-making, database communication, and valve control.
-
-### 6.1 Main Firmware Responsibilities
-
-1. Initialize hardware and sensor interfaces.
-2. Connect to Wi-Fi.
-3. Read all sensors.
-4. Validate sensor measurements.
-5. Convert raw sensor readings into meaningful measurement values.
-6. Execute the data processing pipeline.
-7. Determine the system decision.
-8. Control the solenoid valves.
-9. Publish measurements to Firebase.
-10. Handle errors and connection failures.
-
-### 6.2 Recommended Processing Pipeline
-
-```text
-START
-  |
-  v
-Initialize ESP32 and Sensors
-  |
-  v
-Connect to Wi-Fi
-  |
-  v
-Read Sensor Measurements
-  |
-  v
-Validate Sensor Data
-  |
-  v
-Adaptive Baseline Modeling
-  |
-  v
-Anomaly Detection
-  |
-  v
-Sensor Fusion
-  |
-  v
-Decision Engine
-  |
-  +---------------------------+
-  |                           |
-  v                           v
-Control Solenoid Valves    Publish Data
-  |                           |
-  +-------------+-------------+
-                |
-                v
-          Repeat Cycle
-```
-
-### 6.3 Sensor Data Validation
-
-Before processing measurements:
-
-- Check whether sensor readings are available.
-- Detect invalid or out-of-range raw values.
-- Handle disconnected sensors.
-- Prevent invalid readings from being treated as normal water measurements.
-- Avoid using uncalibrated sensor conversions as verified measurements.
-
-### 6.4 Adaptive Baseline Modeling
-
-The system is intended to use Exponentially Weighted Moving Average (EWMA) for adaptive baseline modeling.
-
-EWMA is used to maintain a baseline that can gradually adapt to changes in measurement behavior.
-
-The baseline should not be updated indiscriminately using anomalous or invalid readings.
-
-### 6.5 Anomaly Detection
-
-The planned anomaly detection methods include:
-
-- Threshold-based detection.
-- Rate of Change (RoC).
-- Isolation Forest.
-
-Each method has a different purpose:
-
-| Method | Purpose |
+| Component | Technology |
 |---|---|
-| Threshold Detection | Identify readings outside configured limits |
-| Rate of Change | Detect unusually rapid measurement changes |
-| Isolation Forest | Identify multivariate anomalous patterns |
+| Microcontroller firmware | C++ |
+| Firmware development | Arduino IDE |
+| Microcontroller | ESP32 |
+| Mobile application | Flutter |
+| Programming language | Dart |
+| Database | Firebase Realtime Database |
+| Machine learning development | Python |
+| Version control | Git and GitHub |
 
-Threshold values must be configurable and should not be invented by the coding agent.
+### 6.1 Firmware
 
-### 6.6 Machine Learning
+The firmware handles:
 
-The planned machine learning algorithm is Random Forest.
+- Sensor initialization and acquisition.
+- Sensor calibration and validation.
+- Data processing.
+- Anomaly screening.
+- Decision generation.
+- Relay and valve control.
+- Firebase communication.
+- Manual request validation.
+- Local safe-state enforcement.
 
-Its intended purpose is to classify water quality conditions using sensor measurements and extracted features.
+### 6.2 Mobile Application
 
-Implementation requirements:
+Flutter is used for Android application development.
 
-- Training data must be documented.
-- Feature names and data types must remain consistent.
-- Training and testing data must be separated appropriately.
-- Evaluation metrics must be recorded.
-- The model must not be considered validated without experimental evaluation.
+The mobile application must display the values and statuses received from Firebase. It must not independently determine physical valve output levels.
 
-The ESP32 deployment method for the trained model has not yet been finalized.
+### 6.3 Machine Learning Environment
 
-Do not assume that a Python model can run directly on the ESP32 without an appropriate deployment strategy.
+Python is used for:
 
-### 6.7 Sensor Fusion
+- Dataset preparation.
+- Data analysis.
+- Model training.
+- Model evaluation.
+- Parameter optimization.
 
-Sensor fusion combines information from multiple sensors to evaluate overall water quality conditions.
-
-The planned approach uses weighted sensor fusion.
-
-The agent must not invent sensor weights or claim that all parameters have equal importance.
-
-Weights and fusion rules must be documented and configurable.
-
-### 6.8 Decision Engine
-
-The planned decision engine uses three primary outcomes:
-
-| Decision | Meaning |
-|---|---|
-| STORE | Accept and store valid measurements |
-| DELAY | Delay the decision because the measurements require further evaluation |
-| REJECT | Reject invalid or unreliable measurements |
-
-The exact conditions for each outcome must be explicitly defined before final implementation.
-
-The valve control logic must be based on the approved decision rules.
-
-Do not assume that STORE automatically means opening both valves or that REJECT automatically means opening a particular valve.
-
-### 6.9 Safety Requirements
-
-- Solenoid valves must default to a safe state during ESP32 startup.
-- Invalid sensor readings must not trigger unsafe actuator behavior.
-- Wi-Fi disconnection must not disable local safety logic.
-- Firebase failures must not prevent essential local control.
-- Valve states should be initialized explicitly.
-- Prevent rapid and repeated relay switching where possible.
+Deployment of trained models to ESP32 has not yet been finalized. Do not assume that the full Python model runs directly on ESP32.
 
 ---
 
-## 7. Flutter Application Specification
+## 7. Data Processing and Decision Methods
 
-The Flutter application is the primary user interface for monitoring the system.
+The planned processing pipeline includes:
 
-### 7.1 Main Features
+1. Sensor acquisition.
+2. Data validation.
+3. Adaptive baseline calculation.
+4. Threshold and Rate of Change screening.
+5. Anomaly detection.
+6. Sensor fusion.
+7. Classification.
+8. Confidence calculation.
+9. Decision generation.
 
-1. Real-time sensor monitoring.
-2. Display pH measurements.
-3. Display turbidity measurements.
-4. Display TDS measurements.
-5. Display water temperature.
-6. Display water quality status.
-7. Display historical measurements.
-8. Display system and valve command status.
-9. Display Firebase connection or data availability status.
+### 7.1 EWMA Adaptive Baseline
 
-### 7.2 Application Requirements
+Exponentially Weighted Moving Average (EWMA) is planned to maintain an adaptive baseline for sensor readings.
 
-- Use Dart and Flutter.
-- Use Firebase Realtime Database as the data source.
-- Keep the UI responsive when data is loading.
-- Handle missing and unavailable database values.
-- Separate UI components from data access logic.
-- Avoid placing all application logic inside a single widget.
-- Use reusable widgets for sensor cards and status indicators.
-- Do not fabricate readings when the device is disconnected.
+The smoothing parameter and initialization strategy must be determined through experiments.
 
-### 7.3 Suggested Application Organization
+### 7.2 Threshold and Rate of Change
 
-```text
-mobile/
-└── adaptive_water_sensor_flutter/
-    ├── android/
-    ├── ios/
-    ├── lib/
-    │   ├── main.dart
-    │   ├── models/
-    │   ├── services/
-    │   ├── screens/
-    │   ├── widgets/
-    │   └── utils/
-    ├── test/
-    ├── pubspec.yaml
-    └── README.md
-```
+Threshold screening checks whether measurements exceed configured boundaries.
 
-This is a proposed organization. The agent should inspect the existing Flutter project before changing its structure.
+Rate of Change screening detects sudden changes between consecutive readings.
 
-Do not delete generated Flutter files without a technical reason.
+Threshold values and acceptable rates of change must be supported by appropriate references, calibration, and experimental data.
+
+### 7.3 Isolation Forest
+
+Isolation Forest is planned as an unsupervised anomaly detection method.
+
+Its purpose is to identify potentially abnormal measurement patterns.
+
+Training parameters and evaluation must be documented after dataset collection.
+
+### 7.4 Random Forest
+
+Random Forest is planned as a classification method.
+
+The classification dataset must be labeled using an appropriate and documented water-quality decision reference.
+
+Do not invent training results or claim a trained model is available before implementation and evaluation.
+
+### 7.5 Weighted Sensor Fusion
+
+Sensor fusion is planned to combine information from multiple sensors.
+
+Sensor weights must be determined using justified methodology and experimental evaluation.
+
+### 7.6 Confidence Score
+
+The system plans to calculate a confidence score to describe the reliability of the generated decision.
+
+The calculation and decision boundaries remain to be defined.
+
+### 7.7 Decision Engine
+
+The Decision Engine produces one of:
+
+- `STORE`
+- `DELAY`
+- `REJECT`
+
+The Engine must ensure that the generated decision is consistent with the required valve mapping in Section 4.
+
+The treatment of sensor faults, missing data, and low-confidence classifications must be specified and tested before deployment. Do not silently treat every sensor fault as REJECT without a documented policy.
 
 ---
 
 ## 8. Repository Structure
 
-The current repository is intended to follow this structure:
+Expected repository structure:
 
 ```text
 adaptive-water-sensor/
 │
 ├── README.md
 ├── tech_spec.md
-├── .gitignore
 │
 ├── firmware/
 │   └── esp32/
 │
 └── mobile/
     └── adaptive_water_sensor_flutter/
-        ├── android/
-        ├── ios/
-        ├── lib/
-        ├── test/
-        ├── pubspec.yaml
-        ├── pubspec.lock
-        └── README.md
 ```
 
-### 8.1 Repository Rules
-
-- ESP32 firmware belongs in `firmware/esp32/`.
-- Flutter source code belongs in `mobile/adaptive_water_sensor_flutter/`.
-- Root documentation belongs in the repository root.
-- Keep the Flutter project's own README.
-- Do not create unnecessary directories before they are needed.
-- Do not commit generated build files, local IDE settings, or secrets.
-- Keep `pubspec.lock` under version control for the Flutter application.
+The firmware and Flutter application are maintained in the same GitHub repository but developed as separate components.
 
 ---
 
-## 9. Implementation Roadmap
+## 9. Development Phases
 
-Development must be performed incrementally.
+### Phase 1 — Hardware Verification
 
-### Phase 1 — Repository Preparation
+- Identify and verify both solenoid valves.
+- Verify relay trigger polarity.
+- Verify relay input compatibility with ESP32 3.3V GPIO.
+- Verify relay power and jumper configuration.
+- Confirm valve coil current and power supply capacity.
+- Determine GPIO assignments.
+- Finalize safe wiring.
 
-- Verify the repository structure.
-- Configure the root `.gitignore`.
-- Confirm Flutter project integrity.
-- Prepare the ESP32 firmware directory.
+### Phase 2 — Sensor Integration
 
-### Phase 2 — Hardware Testing
+- Connect the pH sensor.
+- Connect the turbidity sensor.
+- Connect the TDS sensor.
+- Connect the DS18B20 temperature sensor.
+- Verify voltage levels.
+- Calibrate sensors.
+- Test sensor readings.
 
-Test each sensor independently:
+### Phase 3 — Basic Firmware
 
-1. pH sensor.
-2. Turbidity sensor.
-3. TDS sensor.
-4. DS18B20 temperature sensor.
-
-Verify sensor output, calibration, and electrical safety before combining sensors.
-
-### Phase 3 — Integrated Firmware
-
-- Combine sensor acquisition.
-- Implement data validation.
-- Implement measurement conversion.
-- Implement periodic measurement cycles.
-- Verify stable sensor readings.
+- Initialize sensors.
+- Read and validate measurements.
+- Implement measurement timestamps.
+- Implement local valve control.
+- Test STORE, REJECT, and DELAY logic.
 
 ### Phase 4 — Firebase Integration
 
-- Configure Firebase Realtime Database.
-- Connect ESP32 to Wi-Fi.
-- Publish the latest sensor measurements.
-- Store historical measurements.
-- Test reconnection and failure handling.
+- Create Firebase project and Realtime Database.
+- Configure ESP32 authentication.
+- Upload latest measurements.
+- Upload history records.
+- Publish decision and valve command states.
+- Implement manual request processing.
 
-### Phase 5 — Flutter Application
+### Phase 5 — Flutter Development
 
-- Configure Firebase for Flutter.
-- Implement real-time sensor monitoring.
-- Implement historical data display.
-- Implement system status indicators.
-- Test missing and disconnected data handling.
+- Configure Firebase in Flutter.
+- Display latest measurements.
+- Display measurement history.
+- Display decision status and reason.
+- Display commanded valve states.
+- Implement manual request interface.
 
-### Phase 6 — Adaptive Processing and Machine Learning
+### Phase 6 — Data Collection and Machine Learning
 
-- Collect measurement datasets.
-- Develop EWMA baseline modeling.
-- Implement threshold and RoC detection.
-- Develop Isolation Forest.
+- Collect measurement data.
+- Prepare and label the dataset.
+- Implement EWMA.
+- Implement threshold and Rate of Change screening.
+- Train and evaluate Isolation Forest.
 - Train and evaluate Random Forest.
 - Implement sensor fusion.
-- Implement the decision engine.
+- Evaluate confidence score and decision logic.
 
-### Phase 7 — Automated Valve Control
+### Phase 7 — System Integration and Evaluation
 
-- Verify relay operation.
-- Test each solenoid valve independently.
-- Implement the approved control rules.
-- Test safe startup and failure conditions.
-- Verify the complete system.
-
----
-
-## 10. Instructions for AI Coding Agents
-
-The following rules must be followed throughout development.
-
-### 10.1 General Rules
-
-1. Read this document before modifying the project.
-2. Inspect the existing repository and source files before creating new files.
-3. Understand the existing implementation before changing it.
-4. Follow the current technology stack.
-5. Do not introduce unnecessary dependencies.
-6. Do not rewrite working code without a clear reason.
-7. Keep the implementation modular and maintainable.
-8. Explain significant changes and their purpose.
-9. Provide complete code when asked to implement a feature.
-10. Identify assumptions and unresolved requirements explicitly.
-
-### 10.2 Hardware Rules
-
-- Never invent GPIO pin assignments.
-- Never assume sensor calibration values.
-- Never assume analog output voltage is safe for the ESP32.
-- Never connect 12V directly to ESP32 GPIO or ADC pins.
-- Never modify the agreed two-power-source architecture without approval.
-- Never assign functions to CH3 or CH4 without approval.
-- Ask for the wiring details when required information is missing.
-
-### 10.3 Software Rules
-
-- Maintain consistent Firebase field names.
-- Keep the ESP32 responsible for local physical control.
-- Keep Flutter responsible for displaying monitoring information.
-- Avoid hardcoded credentials and API secrets.
-- Handle network errors and missing data.
-- Do not generate fake sensor data for production logic.
-- Clearly separate test data from real measurements.
-
-### 10.4 Machine Learning Rules
-
-- Do not invent datasets or experimental results.
-- Do not claim model accuracy without actual evaluation.
-- Clearly distinguish simulated data from real sensor data.
-- Document model features and labels.
-- Document training and testing procedures.
-- Do not deploy a model to ESP32 until the deployment approach is established.
-
-### 10.5 Development Workflow
-
-For every requested task:
-
-1. Inspect relevant files.
-2. Explain the implementation plan briefly.
-3. Implement only the requested scope.
-4. Check for errors.
-5. Explain which files were created or modified.
-6. Provide the commands needed to test the implementation.
-7. Identify any remaining limitations.
-
-Do not implement multiple development phases at once unless explicitly requested.
+- Integrate firmware, Firebase, and Flutter.
+- Test automatic valve control.
+- Test DELAY enforcement during Firebase disconnection.
+- Test manual request validation.
+- Test sensor fault scenarios.
+- Evaluate decision accuracy and system reliability.
+- Document experimental results.
 
 ---
 
-## 11. Unresolved Technical Decisions
+## 10. Testing Requirements
 
-The following items require confirmation during development.
+### 10.1 Valve Control Tests
+
+| Test | Expected Result |
+|---|---|
+| STORE | Valve 1 OPEN, Valve 2 CLOSED |
+| REJECT | Valve 1 CLOSED, Valve 2 OPEN |
+| DELAY | Both valves CLOSED |
+| STORE to REJECT | Close Valve 1 before opening Valve 2 |
+| REJECT to STORE | Close Valve 2 before opening Valve 1 |
+| DELAY during STORE | Both valves commanded CLOSED |
+| DELAY during REJECT | Both valves commanded CLOSED |
+
+### 10.2 Communication Tests
+
+| Test | Expected Result |
+|---|---|
+| Firebase connected | Sensor data and control status synchronized |
+| Firebase disconnected during DELAY | Both valves remain locally commanded CLOSED |
+| Firebase reconnects | Data synchronization resumes without duplicate history caused solely by reconnect |
+| Invalid manual request | Request rejected by ESP32 |
+| Manual open request during DELAY | Request rejected |
+
+### 10.3 Hardware Verification Tests
+
+Before final operation:
+
+- Confirm the physical valve's normal position.
+- Confirm relay active polarity.
+- Confirm relay input compatibility with ESP32 GPIO.
+- Confirm the relay contact configuration.
+- Confirm the actual supply voltage.
+- Confirm valve current and relay contact capacity.
+- Confirm startup behavior.
+- Confirm that both valves cannot be intentionally opened simultaneously.
+
+---
+
+## 11. Current Hardware Verification Status
+
+The following status reflects the components identified from photographs and the current design assumptions.
 
 | Item | Status |
 |---|---|
-| ESP32 GPIO pin allocation | Not finalized |
-| Sensor calibration coefficients | Not finalized |
-| ADC voltage conditioning | Requires verification |
-| Measurement sampling interval | Not finalized |
-| Water quality thresholds | Not finalized |
-| EWMA parameters | Not finalized |
-| Isolation Forest configuration | Not finalized |
-| Random Forest dataset and labels | Not finalized |
-| Model deployment to ESP32 | Not finalized |
-| Sensor fusion weights | Not finalized |
-| STORE / DELAY / REJECT rules | Not finalized |
-| Valve decision mapping | Not finalized |
-| Firebase security rules | Not finalized |
-| Wi-Fi configuration strategy | Not finalized |
+| ESP32 Dev Module | Selected |
+| pH sensor | Selected |
+| Turbidity sensor | Selected |
+| Gravity TDS sensor | Selected |
+| DS18B20 | Selected |
+| 4-channel relay module | Identified from PCB and relay markings |
+| Relay coil voltage | 12V DC, identified from relay marking |
+| Relay trigger polarity | Not verified |
+| ESP32 3.3V input compatibility | Not verified |
+| Relay JD-VCC/VCC configuration | Identified, electrical configuration not verified |
+| Valve 1 model | 2W-025-08 |
+| Valve 2 model | 2W-025-08 |
+| Valve rated voltage | 12V DC |
+| Valve type | NC assumed; physical behavior not verified |
+| Valve coil current | Not yet confirmed |
+| GPIO assignments | Pending |
+| Final wiring | Pending hardware verification |
 
-AI agents must not silently decide these parameters.
+### 11.1 Provisional Assumptions
 
-If a task depends on an unresolved decision, explain the missing information and ask for confirmation when necessary.
+The current implementation may use these assumptions as a starting point:
+
+1. Both 2W-025-08 valves are treated as Normally Closed.
+2. Applying 12V DC to a valve coil opens the valve.
+3. Removing coil power closes the valve.
+4. Relay K1 controls Valve 1.
+5. Relay K2 controls Valve 2.
+6. K3 and K4 remain unused.
+7. Relay trigger polarity is not assumed.
+8. ESP32 GPIO compatibility is not assumed until verified.
+
+These assumptions must remain clearly documented in firmware comments and hardware documentation until verified.
+
+If a physical test or manufacturer specification contradicts an assumption, update the relevant hardware configuration and control mapping rather than forcing the hardware to follow an incorrect assumption.
 
 ---
 
-## 12. Final Development Principle
+## 12. Technical Constraints and Implementation Rules
 
-The primary objective is to build a working, testable, and well-documented Adaptive Water Sensor prototype.
+1. ESP32 is the authority for physical actuator control.
+2. Flutter must not write directly to valve command paths.
+3. DELAY always commands both valves CLOSED locally.
+4. DELAY enforcement must not depend on Firebase connectivity.
+5. Both valves must never be intentionally commanded OPEN simultaneously.
+6. Valve logical states must be separated from GPIO electrical levels.
+7. Relay trigger polarity must be configurable and verified.
+8. Do not assume relay OFF always means valve CLOSED without checking valve type.
+9. Do not connect 12V directly to ESP32 GPIO or low-voltage pins.
+10. Do not connect sensor outputs exceeding the ESP32 ADC input range.
+11. Do not invent calibration values, thresholds, sensor weights, model accuracy, or experimental results.
+12. All unverified hardware properties must remain documented as provisional.
+13. Update this specification when hardware verification or experimental results change the design.
 
-Prioritize the following order:
+---
 
-1. Electrical safety.
-2. Reliable sensor measurements.
-3. Stable ESP32 firmware.
-4. Reliable Firebase communication.
-5. Functional Flutter monitoring.
-6. Validated anomaly detection and machine learning.
-7. Safe automated valve control.
+## 13. Change Log
 
-Every feature must be implemented and tested incrementally.
+### 2026-11-28 — Hardware Identification Update
 
-**Do not prioritize architectural complexity over a working and experimentally verifiable prototype.**
+- Identified both solenoid valves as model 2W-025-08, DC 12V, 1/4 inch.
+- Both valves have matching visible model labels.
+- Updated the provisional valve type to Normally Closed (NC), pending physical verification.
+- Identified the relay markings as Songle SRD-12VDC-SL-C.
+- Confirmed the relay coil rating is 12V DC from its marking.
+- Identified the four-channel relay board's optocouplers and control pins.
+- Documented the JD-VCC/VCC jumper.
+- Kept relay trigger polarity and ESP32 3.3V input compatibility unverified.
+- Preserved the established STORE, REJECT, and DELAY valve behavior.
+- Kept final GPIO assignments and wiring pending hardware verification.
