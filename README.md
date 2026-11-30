@@ -35,6 +35,20 @@ A Flutter-based Android application is planned to provide real-time monitoring, 
 | 12V 4-Channel Relay Module | 1 | Solenoid valve control |
 | 12V Solenoid Valve (1/4 inch) | 2 | Water flow control |
 
+## Turbidity Baseline Decision
+
+For the current ESP32 serial firmware, the turbidity sensor is read on GPIO 35 using the average of 32 ADC samples. The clear-water reference is set to **1092 ADC counts**, based on the current sensor and test setup. Initial cloudy-water readings were approximately **914–942 counts**; readings below **1000** have corresponded to cloudy samples in these tests.
+
+The firmware reports relative change using:
+
+```text
+change (%) = (current ADC - 1092) / 1092 * 100
+```
+
+This threshold is specific to the current sensor, wiring, and measurement position; it is not an NTU calibration or a drinking-water safety measure. Readings with the sensor out of water (observed around 800–900) or with its optical path blocked (observed as 0) are not valid water turbidity measurements. Keep the sensor immersed at a consistent depth and orientation without touching the container or other objects.
+
+The relative comparison is for monitoring only and does not currently control the valves. The firmware remains in `DELAY` until the engineering-unit calibrations and decision limits are configured.
+
 ### Relay Configuration
 
 The system uses one 12V 4-channel relay module.
