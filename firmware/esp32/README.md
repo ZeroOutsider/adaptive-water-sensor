@@ -58,14 +58,14 @@ The sketch prints one reading every two seconds. Example:
 
 ```text
 pH (estimasi): 7.00
-Turbidity  : belum dikalibrasi | ADC 2.441 V
+Turbidity  : belum dikalibrasi | ADC=930 (0.750 V) | baseline=1092 | delta=-162 counts | change=-14.8%
 TDS        : belum dikalibrasi | ADC 2.198 V
 Suhu       : 28.69 C
 Keputusan  : DELAY (Calibration missing or sensor reading invalid)
 Valve      : storage TUTUP | drain TUTUP
 ```
 
-The pH line is shown as an estimated pH value, not volts. Turbidity and TDS remain uncalibrated until their conversion settings are configured.
+The pH line is shown as an estimated pH value, not volts. Turbidity shows its raw ADC reading and relative change from the configured clear-water baseline; this is not NTU. Turbidity and TDS remain uncalibrated until their conversion settings are configured.
 
 This serial-only sketch does not upload any readings to Firebase.
 
@@ -75,12 +75,14 @@ Edit the `Config` section near the top of `esp32.ino` after measuring the actual
 
 - `PH_SLOPE` and `PH_OFFSET`: the sketch starts with the nominal PH-4502C estimate `pH = 21.34 - 5.70 × voltage`. This is not a calibration; calibrate against known pH buffer solutions for reliable readings.
 - `PH_VOLTAGE_SCALE`: set this to the ratio of the PH-4502C `AO` voltage to the voltage reaching the ESP32 pin. Leave at `1.0` only when there is no divider or other scaling between AO and the pin.
+- `CLEAR_WATER_TURBIDITY_BASELINE_RAW`: the clear-water reference ADC reading, currently set to `1092` from the measured sample. Keep the sensor depth, orientation, and lighting consistent when comparing readings.
+- `TURBIDITY_SAMPLE_COUNT`: number of ADC samples averaged for each turbidity reading.
 - `TURBIDITY_SLOPE`/`TURBIDITY_OFFSET` and `TDS_SLOPE`/`TDS_OFFSET`: calibrate voltage to NTU or ppm using known standards. The calculation is `value = voltage × slope + offset`.
 - `*_MIN` and `*_MAX`: set accepted measurement limits based on appropriate references and experiments.
 - `RELAY_ACTIVE_LOW`: set only after verifying the relay board's trigger polarity.
 - `SWITCH_DEADTIME_MS`: determine during relay/valve testing.
 
-Turbidity and TDS conversion and all decision-limit constants start as `NAN` intentionally. Until all readings and limits are valid, the decision remains `DELAY`. Turbidity and TDS may need sensor-specific conversion curves; do not assume a linear conversion is accurate outside its calibrated range. The pH estimate is also not suitable for water-quality decisions until calibrated.
+Turbidity and TDS conversion and all decision-limit constants start as `NAN` intentionally. The displayed turbidity change is a relative comparison only; it is not an NTU calibration and does not change valve decisions. Until all readings and limits are valid, the decision remains `DELAY`. Turbidity and TDS may need sensor-specific conversion curves; do not assume a linear conversion is accurate outside its calibrated range. The pH estimate is also not suitable for water-quality decisions until calibrated.
 
 ## 6. Valve behavior
 

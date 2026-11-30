@@ -8,7 +8,7 @@ Open `single_valve_cycle.ino` in Arduino IDE, select the correct ESP32 board and
 
 ## Wiring and configuration
 
-- Connect the relay input to GPIO 25 (`RELAY_PIN`).
+- Connect the relay input to GPIO 18 (`RELAY_PIN`).
 - `RELAY_ACTIVE_LOW` defaults to `true`; change it if the relay activates on HIGH.
 - `VALVE_OPENS_WHEN_RELAY_ON` defaults to `true` for a normally-closed valve. Set it to `false` for a normally-open valve.
 - Open and closed durations are set by `OPEN_DURATION_MS` and `CLOSED_DURATION_MS`.

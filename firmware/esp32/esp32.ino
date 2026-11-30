@@ -17,6 +17,8 @@ constexpr uint8_t RELAY_DRAIN = 26;   // IN2 / K2
 constexpr bool RELAY_ACTIVE_LOW = true;
 constexpr uint32_t SAMPLE_INTERVAL_MS = 2000;
 constexpr uint32_t SWITCH_DEADTIME_MS = 1000; // determine by hardware testing
+constexpr uint8_t TURBIDITY_SAMPLE_COUNT = 32;
+constexpr uint16_t CLEAR_WATER_TURBIDITY_BASELINE_RAW = 1092;
 
 // PH-4502C nominal estimate: pH = 21.34 - 5.70 * sensor output voltage.
 // Adjust the scale if a voltage divider is used between AO and the ESP32.
@@ -37,6 +39,9 @@ DallasTemperature temperatureBus(&oneWire);
 
 struct Readings {
   float ph, turbidity, tds, temperature;
+  uint16_t turbidityRaw;
+  int turbidityDelta;
+  float turbidityChangePercent;
   float phVoltage, turbidityVoltage, tdsVoltage;
 };
 enum class Decision { STORE, DELAY, REJECT };
@@ -79,13 +84,21 @@ void applyDecision(Decision next) {
   currentDecision = next;
 }
 
-float readVoltage(uint8_t pin) {
+uint16_t readAverageRaw(uint8_t pin, uint8_t sampleCount) {
   uint32_t sum = 0;
-  for (uint8_t i = 0; i < 16; ++i) {
+  for (uint8_t i = 0; i < sampleCount; ++i) {
     sum += analogRead(pin);
     delay(2);
   }
-  return (sum / 16.0f) * (3.3f / 4095.0f);
+  return static_cast<uint16_t>(sum / sampleCount);
+}
+
+float rawToVoltage(uint16_t raw) {
+  return raw * (3.3f / 4095.0f);
+}
+
+float readVoltage(uint8_t pin) {
+  return rawToVoltage(readAverageRaw(pin, 16));
 }
 
 float calibrate(float voltage, float slope, float offset) {
@@ -95,8 +108,15 @@ float calibrate(float voltage, float slope, float offset) {
 
 Readings readSensors() {
   const float phV = readVoltage(Config::PIN_PH);
-  const float turbidityV = readVoltage(Config::PIN_TURBIDITY);
+  const uint16_t turbidityRaw =
+      readAverageRaw(Config::PIN_TURBIDITY, Config::TURBIDITY_SAMPLE_COUNT);
+  const float turbidityV = rawToVoltage(turbidityRaw);
   const float tdsV = readVoltage(Config::PIN_TDS);
+  const int turbidityDelta =
+      static_cast<int>(turbidityRaw) -
+      static_cast<int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW);
+  const float turbidityChangePercent =
+      100.0f * turbidityDelta / Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW;
 
   temperatureBus.requestTemperatures();
   const float tempC = temperatureBus.getTempCByIndex(0);
@@ -106,6 +126,7 @@ Readings readSensors() {
     calibrate(turbidityV, Config::TURBIDITY_SLOPE, Config::TURBIDITY_OFFSET),
     calibrate(tdsV, Config::TDS_SLOPE, Config::TDS_OFFSET),
     (tempC == DEVICE_DISCONNECTED_C || !isfinite(tempC)) ? NAN : tempC,
+    turbidityRaw, turbidityDelta, turbidityChangePercent,
     phV, turbidityV, tdsV
   };
 }
@@ -176,6 +197,8 @@ void setup() {
   Serial.println("Both valves start commanded CLOSED.");
   Serial.println("Verify relay polarity and GPIO voltage compatibility before connecting valve loads.");
   Serial.println("pH uses a nominal PH-4502C estimate; calibrate against buffer solutions.");
+  Serial.printf("Clear-water turbidity baseline: ADC=%u\n",
+                static_cast<unsigned int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW));
 }
 
 void loop() {
@@ -193,7 +216,10 @@ void loop() {
 
   Serial.print("Turbidity  : ");
   printValueOrStatus(r.turbidity, 2);
-  Serial.printf(" | ADC %.3f V\n", r.turbidityVoltage);
+  Serial.printf(" | ADC=%u (%.3f V) | baseline=%u | delta=%+d counts | change=%+.1f%%\n",
+                static_cast<unsigned int>(r.turbidityRaw), r.turbidityVoltage,
+                static_cast<unsigned int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW),
+                r.turbidityDelta, r.turbidityChangePercent);
 
   Serial.print("TDS        : ");
   printValueOrStatus(r.tds, 1);
