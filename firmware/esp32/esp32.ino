@@ -19,30 +19,33 @@ constexpr uint32_t SAMPLE_INTERVAL_MS = 2000;
 constexpr uint32_t SWITCH_DEADTIME_MS = 1000; // determine by hardware testing
 constexpr uint8_t TURBIDITY_SAMPLE_COUNT = 32;
 constexpr uint16_t CLEAR_WATER_TURBIDITY_BASELINE_RAW = 1092;
+constexpr uint16_t TURBIDITY_LOW_SIGNAL_ADC_MAX = 100;
+constexpr uint8_t PH_SAMPLE_COUNT = 100;
+constexpr uint32_t PH_SAMPLE_INTERVAL_MS = 10;
+constexpr float PH_SLOPE = -0.00462373f;
+constexpr float PH_INTERCEPT = 16.66318f;
 
-// PH-4502C nominal estimate: pH = 21.34 - 5.70 * sensor output voltage.
-// Adjust the scale if a voltage divider is used between AO and the ESP32.
-constexpr float PH_SLOPE = -5.70f, PH_OFFSET = 21.34f;
-constexpr float PH_VOLTAGE_SCALE = 1.0f;
-constexpr float TURBIDITY_SLOPE = NAN, TURBIDITY_OFFSET = NAN;
-constexpr float TDS_SLOPE = NAN, TDS_OFFSET = NAN;
+constexpr float TURBIDITY_DELAY_THRESHOLD_PERCENT = -10.0f;
+constexpr float TDS_FACTOR = 0.8814f;
 
-// Set evidence-based operating limits after calibration.
-constexpr float PH_MIN = NAN, PH_MAX = NAN;
-constexpr float TURBIDITY_MIN = NAN, TURBIDITY_MAX = NAN;
-constexpr float TDS_MIN = NAN, TDS_MAX = NAN;
-constexpr float TEMP_MIN = NAN, TEMP_MAX = NAN;
+// pH and TDS are bounded; turbidity uses the local clear-water ADC baseline.
+constexpr float PH_MIN = 6.5f, PH_MAX = 8.5f;
+constexpr float TDS_MIN = 0.0f, TDS_MAX = 500.0f;
 }
 
 OneWire oneWire(Config::PIN_ONEWIRE);
 DallasTemperature temperatureBus(&oneWire);
 
 struct Readings {
-  float ph, turbidity, tds, temperature;
+  float ph, tds, temperature;
+  float phAverageAdc;
+  bool phAdcValid;
+  bool phInDecisionRange;
+  uint16_t phMinAdc, phMaxAdc;
   uint16_t turbidityRaw;
   int turbidityDelta;
   float turbidityChangePercent;
-  float phVoltage, turbidityVoltage, tdsVoltage;
+  float turbidityVoltage, tdsVoltage;
 };
 enum class Decision { STORE, DELAY, REJECT };
 Decision currentDecision = Decision::DELAY;
@@ -101,13 +104,68 @@ float readVoltage(uint8_t pin) {
   return rawToVoltage(readAverageRaw(pin, 16));
 }
 
-float calibrate(float voltage, float slope, float offset) {
-  if (!isfinite(slope) || !isfinite(offset)) return NAN;
-  return voltage * slope + offset;
+float calculatePH(float averageAdc) {
+  return (Config::PH_SLOPE * averageAdc) + Config::PH_INTERCEPT;
+}
+
+void readPh(float &value, float &averageAdc, bool &adcValid,
+            bool &inDecisionRange, uint16_t &minimumAdc,
+            uint16_t &maximumAdc) {
+  value = NAN;
+  averageAdc = NAN;
+  adcValid = false;
+  inDecisionRange = false;
+  minimumAdc = 0;
+  maximumAdc = 0;
+  uint32_t sum = 0;
+  bool adcAtRail = false;
+  for (uint8_t i = 0; i < Config::PH_SAMPLE_COUNT; ++i) {
+    const int sample = analogRead(Config::PIN_PH);
+    if (sample < 0 || sample > 4095) return;
+    const uint16_t raw = static_cast<uint16_t>(sample);
+    if (i == 0 || raw < minimumAdc) minimumAdc = raw;
+    if (i == 0 || raw > maximumAdc) maximumAdc = raw;
+    adcAtRail = adcAtRail || raw == 0 || raw == 4095;
+    sum += raw;
+    delay(Config::PH_SAMPLE_INTERVAL_MS);
+  }
+
+  averageAdc = sum / static_cast<float>(Config::PH_SAMPLE_COUNT);
+  if (adcAtRail || averageAdc <= 0.0f || averageAdc >= 4095.0f) {
+    return;
+  }
+
+  const float ph = calculatePH(averageAdc);
+  if (isfinite(ph)) {
+    value = ph;
+    adcValid = true;
+    inDecisionRange = ph >= Config::PH_MIN && ph <= Config::PH_MAX;
+  }
+}
+
+float calculateTDS(float voltage, float tempC) {
+  if (!isfinite(voltage) || !isfinite(tempC)) return NAN;
+  if (voltage < 0.0f) voltage = 0.0f;
+  if (voltage > 3.3f) voltage = 3.3f;
+
+  const float temperatureCoefficient =
+      1.0f + 0.02f * (tempC - 25.0f);
+  if (temperatureCoefficient <= 0.0f) return NAN;
+
+  const float conductivity =
+      133.42f * voltage * voltage * voltage -
+      255.86f * voltage * voltage +
+      857.39f * voltage;
+  const float tds = conductivity / temperatureCoefficient * Config::TDS_FACTOR;
+  return tds > 0.0f ? tds : 0.0f;
 }
 
 Readings readSensors() {
-  const float phV = readVoltage(Config::PIN_PH);
+  float phValue, phAverageAdc;
+  bool phAdcValid, phInDecisionRange;
+  uint16_t phMinAdc, phMaxAdc;
+  readPh(phValue, phAverageAdc, phAdcValid, phInDecisionRange,
+         phMinAdc, phMaxAdc);
   const uint16_t turbidityRaw =
       readAverageRaw(Config::PIN_TURBIDITY, Config::TURBIDITY_SAMPLE_COUNT);
   const float turbidityV = rawToVoltage(turbidityRaw);
@@ -120,14 +178,16 @@ Readings readSensors() {
 
   temperatureBus.requestTemperatures();
   const float tempC = temperatureBus.getTempCByIndex(0);
+  const float validTempC =
+      (tempC == DEVICE_DISCONNECTED_C || !isfinite(tempC)) ? NAN : tempC;
 
   return {
-    calibrate(phV * Config::PH_VOLTAGE_SCALE, Config::PH_SLOPE, Config::PH_OFFSET),
-    calibrate(turbidityV, Config::TURBIDITY_SLOPE, Config::TURBIDITY_OFFSET),
-    calibrate(tdsV, Config::TDS_SLOPE, Config::TDS_OFFSET),
-    (tempC == DEVICE_DISCONNECTED_C || !isfinite(tempC)) ? NAN : tempC,
+    phValue,
+    calculateTDS(tdsV, validTempC),
+    validTempC,
+    phAverageAdc, phAdcValid, phInDecisionRange, phMinAdc, phMaxAdc,
     turbidityRaw, turbidityDelta, turbidityChangePercent,
-    phV, turbidityV, tdsV
+    turbidityV, tdsV
   };
 }
 
@@ -139,22 +199,40 @@ bool within(float value, float low, float high) {
 }
 
 Decision evaluate(const Readings &r, const char **reason) {
-  if (!isfinite(r.ph) || !isfinite(r.turbidity) || !isfinite(r.tds) ||
-      !isfinite(r.temperature)) {
-    *reason = "Calibration missing or sensor reading invalid";
+  if (!isfinite(r.ph)) {
+    *reason = "pH ADC reading unavailable";
     return Decision::DELAY;
   }
-  if (!validRange(Config::PH_MIN, Config::PH_MAX) ||
-      !validRange(Config::TURBIDITY_MIN, Config::TURBIDITY_MAX) ||
-      !validRange(Config::TDS_MIN, Config::TDS_MAX) ||
-      !validRange(Config::TEMP_MIN, Config::TEMP_MAX)) {
+  if (!validRange(Config::PH_MIN, Config::PH_MAX)) {
+    *reason = "pH decision limits not configured";
+    return Decision::DELAY;
+  }
+  if (!r.phInDecisionRange) {
+    *reason = "pH outside configured range (6.5-8.5)";
+    return Decision::DELAY;
+  }
+  if (!isfinite(r.temperature)) {
+    *reason = "DS18B20 reading invalid or sensor disconnected";
+    return Decision::DELAY;
+  }
+  if (!isfinite(r.turbidityChangePercent)) {
+    *reason = "Turbidity baseline comparison invalid";
+    return Decision::DELAY;
+  }
+  if (r.turbidityChangePercent <
+      Config::TURBIDITY_DELAY_THRESHOLD_PERCENT) {
+    *reason = "Turbidity ADC is more than 10% below clear-water baseline";
+    return Decision::DELAY;
+  }
+  if (!isfinite(r.tds)) {
+    *reason = "TDS calculation invalid";
+    return Decision::DELAY;
+  }
+  if (!validRange(Config::TDS_MIN, Config::TDS_MAX)) {
     *reason = "Decision limits not configured";
     return Decision::DELAY;
   }
-  if (!within(r.ph, Config::PH_MIN, Config::PH_MAX) ||
-      !within(r.turbidity, Config::TURBIDITY_MIN, Config::TURBIDITY_MAX) ||
-      !within(r.tds, Config::TDS_MIN, Config::TDS_MAX) ||
-      !within(r.temperature, Config::TEMP_MIN, Config::TEMP_MAX)) {
+  if (!within(r.tds, Config::TDS_MIN, Config::TDS_MAX)) {
     *reason = "Reading outside configured limits";
     return Decision::REJECT;
   }
@@ -170,14 +248,6 @@ const char *decisionName(Decision d) {
   }
 }
 
-void printValueOrStatus(float value, uint8_t decimals) {
-  if (isfinite(value)) {
-    Serial.printf("%.*f", decimals, value);
-  } else {
-    Serial.print("belum dikalibrasi");
-  }
-}
-
 void setup() {
   // Start with relay channels de-energized.
   const uint8_t inactiveLevel = Config::RELAY_ACTIVE_LOW ? HIGH : LOW;
@@ -189,6 +259,7 @@ void setup() {
 
   Serial.begin(115200);
   analogReadResolution(12);
+  analogSetPinAttenuation(Config::PIN_PH, ADC_11db);
   temperatureBus.begin();
 
   Serial.println();
@@ -196,7 +267,11 @@ void setup() {
   Serial.println("No Wi-Fi or Firebase connection is used.");
   Serial.println("Both valves start commanded CLOSED.");
   Serial.println("Verify relay polarity and GPIO voltage compatibility before connecting valve loads.");
-  Serial.println("pH uses a nominal PH-4502C estimate; calibrate against buffer solutions.");
+  Serial.println("pH decision range: 6.5-8.5; outside this range both valves stay closed.");
+  Serial.printf("TDS conversion uses calibrated factor %.4f and DS18B20 temperature compensation.\n",
+                Config::TDS_FACTOR);
+  Serial.printf("Turbidity DELAY threshold: below %.1f%% of clear-water ADC baseline.\n",
+                Config::TURBIDITY_DELAY_THRESHOLD_PERCENT);
   Serial.printf("Clear-water turbidity baseline: ADC=%u\n",
                 static_cast<unsigned int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW));
 }
@@ -210,24 +285,54 @@ void loop() {
   applyDecision(evaluate(r, &reason));
 
   Serial.println();
-  Serial.print("pH (estimasi): ");
-  printValueOrStatus(r.ph, 2);
+  const float phEstimatedVoltage = r.phAverageAdc * (3.3f / 4095.0f);
+  if (r.phAdcValid) {
+    Serial.printf("pH GPIO=%u | n=%u | ADC min=%u max=%u avg=%.2f | V_est=%.3f V | pH=%.3f | status=%s",
+                  static_cast<unsigned int>(Config::PIN_PH),
+                  static_cast<unsigned int>(Config::PH_SAMPLE_COUNT),
+                  static_cast<unsigned int>(r.phMinAdc),
+                  static_cast<unsigned int>(r.phMaxAdc), r.phAverageAdc,
+                  phEstimatedVoltage, r.ph,
+                  r.phInDecisionRange ? "ADC_OK_IN_DECISION_RANGE" : "ADC_OK_OUTSIDE_DECISION_RANGE");
+  } else if (isfinite(r.phAverageAdc)) {
+    Serial.printf("pH GPIO=%u | n=%u | ADC min=%u max=%u avg=%.2f | V_est=%.3f V | status=ADC_RAIL",
+                  static_cast<unsigned int>(Config::PIN_PH),
+                  static_cast<unsigned int>(Config::PH_SAMPLE_COUNT),
+                  static_cast<unsigned int>(r.phMinAdc),
+                  static_cast<unsigned int>(r.phMaxAdc), r.phAverageAdc,
+                  phEstimatedVoltage);
+  } else {
+    Serial.printf("pH GPIO=%u | n=%u | status=ADC_READ_ERROR",
+                  static_cast<unsigned int>(Config::PIN_PH),
+                  static_cast<unsigned int>(Config::PH_SAMPLE_COUNT));
+  }
   Serial.println();
 
-  Serial.print("Turbidity  : ");
-  printValueOrStatus(r.turbidity, 2);
-  Serial.printf(" | ADC=%u (%.3f V) | baseline=%u | delta=%+d counts | change=%+.1f%%\n",
+  Serial.printf("Turbidity ADC relatif (bukan NTU): %+.1f%% | ADC=%u (%.3f V) | baseline=%u | delta=%+d counts",
+                r.turbidityChangePercent,
                 static_cast<unsigned int>(r.turbidityRaw), r.turbidityVoltage,
                 static_cast<unsigned int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW),
-                r.turbidityDelta, r.turbidityChangePercent);
+                r.turbidityDelta);
+  if (r.turbidityRaw <= Config::TURBIDITY_LOW_SIGNAL_ADC_MAX) {
+    Serial.print(" | PERIKSA: sinyal ADC sangat rendah, cek AO/kabel/catu daya");
+  }
+  Serial.println();
 
   Serial.print("TDS        : ");
-  printValueOrStatus(r.tds, 1);
+  if (isfinite(r.tds)) {
+    Serial.printf("%.1f ppm", r.tds);
+  } else if (!isfinite(r.temperature)) {
+    Serial.print("tidak tersedia: suhu DS18B20 untuk kompensasi tidak terbaca");
+  } else {
+    Serial.print("tidak tersedia: periksa tegangan/output TDS");
+  }
   Serial.printf(" | ADC %.3f V\n", r.tdsVoltage);
 
-  Serial.print("Suhu       : ");
-  printValueOrStatus(r.temperature, 2);
-  Serial.println(" C");
+  if (isfinite(r.temperature)) {
+    Serial.printf("Suhu       : %.2f C\n", r.temperature);
+  } else {
+    Serial.println("Suhu       : DS18B20 tidak terbaca");
+  }
 
   Serial.printf("Keputusan  : %s (%s)\n", decisionName(currentDecision), reason);
   Serial.printf("Valve      : storage %s | drain %s\n",

@@ -35,6 +35,18 @@ A Flutter-based Android application is planned to provide real-time monitoring, 
 | 12V 4-Channel Relay Module | 1 | Solenoid valve control |
 | 12V Solenoid Valve (1/4 inch) | 2 | Water flow control |
 
+## pH Sensor Calibration
+
+The current ESP32 firmware uses the E-201-C probe with the PH-4502C interface supplied at **3.3 V**, with its analog output connected to **GPIO34**. The ADC is configured for 12-bit resolution and `ADC_11db` attenuation; each pH reading averages 100 ADC samples before conversion.
+
+The initial two-point calibration uses buffer pH 4.01 (average ADC 2736.58) and pH 6.86 (average ADC 2120.19):
+
+```text
+pH = 16.66318 - (0.00462373 × average ADC)
+```
+
+The supplied validation results were pH 4.01 → 4.016 (difference +0.006) and pH 6.86 → 6.874 (difference +0.014). The firmware decision band is pH 6.5-8.5; values outside it select `DELAY`. Readings above pH 6.86 are extrapolated from the supplied buffers and should be verified with an alkaline buffer before relying on them. ADC rail readings are reported as unavailable. See [tech_spec.md](./tech_spec.md) and [firmware/esp32/README.md](./firmware/esp32/README.md) for implementation details.
+
 ## Turbidity Baseline Decision
 
 For the current ESP32 serial firmware, the turbidity sensor is read on GPIO 35 using the average of 32 ADC samples. The clear-water reference is set to **1092 ADC counts**, based on the current sensor and test setup. Initial cloudy-water readings were approximately **914–942 counts**; readings below **1000** have corresponded to cloudy samples in these tests.
@@ -45,9 +57,9 @@ The firmware reports relative change using:
 change (%) = (current ADC - 1092) / 1092 * 100
 ```
 
-This threshold is specific to the current sensor, wiring, and measurement position; it is not an NTU calibration or a drinking-water safety measure. Readings with the sensor out of water (observed around 800–900) or with its optical path blocked (observed as 0) are not valid water turbidity measurements. Keep the sensor immersed at a consistent depth and orientation without touching the container or other objects.
+The current control rule selects `DELAY` when the relative change is below -10%; values at or above -10%, including any positive value, pass the turbidity check. This empirical threshold is specific to the current sensor, wiring, and measurement position; it is not an NTU calibration or a drinking-water safety measure. Readings with the sensor out of water (observed around 800–900) or with its optical path blocked (observed as 0) are not valid water turbidity measurements. Keep the sensor immersed at a consistent depth and orientation without touching the container or other objects.
 
-The relative comparison is for monitoring only and does not currently control the valves. The firmware remains in `DELAY` until the engineering-unit calibrations and decision limits are configured.
+The relative comparison now gates valve decisions, but pH, TDS, and temperature checks still apply. The turbidity percentage is a change in ADC signal, not a percent change in water clarity.
 
 ### Relay Configuration
 

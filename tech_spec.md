@@ -131,13 +131,55 @@ The exact wiring diagram, GPIO assignments, and electrical output levels are pen
 
 ESP32 GPIO and ADC pins are not 5V tolerant.
 
-- Verify the PH-4502C analog output voltage before connecting it to the ESP32 ADC.
+- The calibrated PH-4502C setup uses a 3.3V module supply and analog output on ESP32 GPIO34.
 - Verify the turbidity sensor output voltage before connecting it to the ESP32 ADC.
 - Ensure the TDS sensor output remains within the ESP32 ADC input range.
 - Use an appropriate voltage divider or signal-conditioning circuit where required.
 - DS18B20 requires a suitable data pull-up arrangement, typically 4.7 kΩ, subject to the actual module and wiring.
 
-Sensor calibration coefficients and final GPIO assignments must be documented after hardware testing.
+Other sensor calibration coefficients and final GPIO assignments must be documented after hardware testing.
+
+### 2.6.1 pH Sensor Calibration
+
+The initial firmware calibration uses the E-201-C probe and PH-4502C interface with the following fixed acquisition configuration:
+
+| Parameter | Value |
+|---|---|
+| PH-4502C supply | 3.3V |
+| Analog output | GPIO34 (`PIN_PH`) |
+| ADC resolution | 12-bit |
+| ADC attenuation | `ADC_11db` |
+| Samples per reading | 100, averaged before conversion |
+
+Two-point calibration data supplied from buffer testing:
+
+| Buffer reference pH | Average ADC |
+|---:|---:|
+| 4.01 | 2736.58 |
+| 6.86 | 2120.19 |
+
+The firmware converts the averaged ADC reading directly to pH; no voltage-based conversion is used:
+
+```text
+pH = 16.66318 - (0.00462373 × average ADC)
+```
+
+Reported validation results are pH 4.01 read as 4.016 (difference +0.006) and pH 6.86 read as 6.874 (difference +0.014). The runtime decision band is pH 6.5-8.5; values below or above this band select `DELAY` and command both valves closed. Values above pH 6.86 are extrapolated from the supplied buffers; validate the upper part of the range with an alkaline buffer before relying on its accuracy. ADC rail readings are reported as unavailable. Do not assume accuracy over pH 0-14.
+
+The calibrated numeric pH value is the sensor value intended for the existing Firebase `pH` field. The current serial-only firmware does not itself write to Firebase; this calibration does not add or change any Firebase paths or field names.
+
+### 2.6.2 Water-Quality Decision Limits
+
+The firmware uses the following configurable operating limits:
+
+| Measurement | Configured limit | Basis and limitation |
+|---|---:|---|
+| pH | 6.5-8.5 | EPA secondary drinking-water range; aesthetic/operational guidance, not a health-based safety determination. |
+| TDS | 0-500 mg/L (approximately ppm in this firmware) | EPA secondary maximum contaminant level; aesthetic guidance, not a health-based limit. The main sketch uses the calibrated `TDS_FACTOR` of 0.8814 and DS18B20 temperature compensation. |
+| Turbidity relative ADC change | ≥ -10% | Local empirical decision rule against the clear-water baseline. Values below -10% select `DELAY`; values at or above -10%, including any positive value, pass the turbidity check. This is not NTU or a drinking-water safety limit. |
+| Temperature | No independent acceptance band | DS18B20 readings are used for TDS temperature compensation; a missing/invalid reading selects `DELAY`. |
+
+Source for pH and TDS guidance: [EPA Secondary Drinking Water Standards](https://www.epa.gov/sdwa/secondary-drinking-water-standards-guidance-nuisance-chemicals). These measurements alone cannot establish that water is potable; microbiological and other chemical hazards are not measured.
 
 ---
 
