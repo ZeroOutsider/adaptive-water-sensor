@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "481062111686",
+    "firebase_url": "https://adaptivewatersensor-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "adaptivewatersensor",
+    "storage_bucket": "adaptivewatersensor.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:481062111686:android:fb510a01a793c34be64ac7",
+        "android_client_info": {
+          "package_name": "com.example.adaptive_water_sensor"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBmp5purDyiLukz1w-a7idPBr--6TxKHm0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

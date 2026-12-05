@@ -1,17 +1,12 @@
-# adaptive_water_sensor
+# AquaSense mobile app
 
-A new Flutter project.
+AquaSense shows live sensor readings, history, and STORE / REJECT / DELAY valve controls directly from Firebase. No login is required. Android Firebase settings come from `android/app/google-services.json`.
 
-## Getting Started
+## Setup
 
-This project is a starting point for a Flutter application.
+1. Publish `database.rules.json` in Firebase Console under Realtime Database → Rules.
+2. Run `flutter pub get` and `flutter run`.
 
-A few resources to get you started if this is your first Flutter project:
+The rules grant public read/write access only to `/devices/AWS-ESP32-01`. Anyone who can reach this database can read or overwrite its data and send valve commands. Do not store personal or confidential data under this path.
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
-
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+The app reads `/devices/AWS-ESP32-01/telemetry/latest`, `/devices/AWS-ESP32-01/telemetry/history`, and `/devices/AWS-ESP32-01/status/lastSeen`; valve commands are written to `/devices/AWS-ESP32-01/commands/valveMode`.

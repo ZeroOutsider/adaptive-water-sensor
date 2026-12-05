@@ -1,13 +1,20 @@
 #include <Arduino.h>
+#include <OneWire.h>
+#include <DallasTemperature.h>
 #include <math.h>
 
-// Analog TDS module: connect its signal output to this ESP32 ADC1 pin.
+// Match the main firmware wiring.
 constexpr uint8_t PIN_TDS = 32;
+constexpr uint8_t PIN_ONEWIRE = 4;
 constexpr uint8_t SAMPLE_COUNT = 32;
 constexpr uint8_t SAMPLE_DELAY_MS = 2;
 constexpr uint32_t SAMPLE_INTERVAL_MS = 1000;
-constexpr float DEFAULT_TDS_FACTOR = 0.8814f;
-constexpr float WATER_TEMP_C = 25.0f;
+constexpr float DEFAULT_TDS_FACTOR = 0.7882f;
+constexpr float ADC_REFERENCE_VOLTAGE = 3.3f;
+constexpr float ADC_MAX_COUNT = 4095.0f;
+
+OneWire oneWire(PIN_ONEWIRE);
+DallasTemperature temperatureBus(&oneWire);
 
 float tdsFactor = DEFAULT_TDS_FACTOR;
 uint32_t lastSample = 0;
@@ -22,32 +29,44 @@ uint16_t readAverageRaw() {
 }
 
 float rawToVoltage(uint16_t raw) {
-  return raw * (3.3f / 4095.0f);
+  return raw * (ADC_REFERENCE_VOLTAGE / ADC_MAX_COUNT);
 }
 
-float calculateTds(float voltage, float factor) {
-  if (!isfinite(voltage) || !isfinite(factor) || factor <= 0.0f) return NAN;
+float readWaterTemperatureC() {
+  temperatureBus.requestTemperatures();
+  const float tempC = temperatureBus.getTempCByIndex(0);
+  if (tempC == DEVICE_DISCONNECTED_C || !isfinite(tempC)) return NAN;
+  return tempC;
+}
+
+float calculateTds(float voltage, float tempC, float factor) {
+  if (!isfinite(voltage) || !isfinite(tempC) ||
+      !isfinite(factor) || factor <= 0.0f) {
+    return NAN;
+  }
   if (voltage < 0.0f) voltage = 0.0f;
-  if (voltage > 3.3f) voltage = 3.3f;
+  if (voltage > ADC_REFERENCE_VOLTAGE) voltage = ADC_REFERENCE_VOLTAGE;
+
+  const float temperatureCoefficient = 1.0f + 0.02f * (tempC - 25.0f);
+  if (temperatureCoefficient <= 0.0f) return NAN;
 
   const float conductivity =
       133.42f * voltage * voltage * voltage -
       255.86f * voltage * voltage +
       857.39f * voltage;
-  const float temperatureCoefficient =
-      1.0f + 0.02f * (WATER_TEMP_C - 25.0f);
   return max(0.0f, conductivity / temperatureCoefficient * factor);
 }
 
 void printHelp() {
   Serial.println("Commands (send with newline):");
   Serial.println("  c <ppm>  Calibrate in a known TDS standard, e.g. c 707");
-  Serial.printf("  r        Reset TDS_FACTOR to its default (%.4f)\n",
+  Serial.printf("  r        Reset TDS_FACTOR to default (%.4f)\n",
                 DEFAULT_TDS_FACTOR);
-  Serial.println("Use the Serial Monitor at 115200 baud.");
+  Serial.println("Calibration and TDS use water temperature from DS18B20 on GPIO4.");
+  Serial.println("Use Serial Monitor at 115200 baud.");
 }
 
-void processSerialCommand(float voltage) {
+void processSerialCommand(float voltage, float tempC) {
   if (Serial.available() == 0) return;
 
   String command = Serial.readStringUntil('\n');
@@ -56,8 +75,7 @@ void processSerialCommand(float voltage) {
 
   if (command.equalsIgnoreCase("r")) {
     tdsFactor = DEFAULT_TDS_FACTOR;
-    Serial.printf("TDS_FACTOR direset ke nilai default %.4f.\n",
-                  DEFAULT_TDS_FACTOR);
+    Serial.printf("TDS_FACTOR reset to default %.4f.\n", tdsFactor);
   } else if (command.equalsIgnoreCase("h") ||
              command.equalsIgnoreCase("help")) {
     printHelp();
@@ -66,20 +84,23 @@ void processSerialCommand(float voltage) {
     const char *ppmText = command.c_str() + 2;
     char *parseEnd = nullptr;
     const float standardPpm = strtof(ppmText, &parseEnd);
-    const float uncalibratedTds = calculateTds(voltage, 1.0f);
+    const float uncalibratedTds = calculateTds(voltage, tempC, 1.0f);
+
     if (parseEnd == ppmText || *parseEnd != '\0' ||
         !isfinite(standardPpm) || standardPpm <= 0.0f ||
-        !isfinite(uncalibratedTds) || uncalibratedTds <= 0.0f) {
-      Serial.println("Kalibrasi gagal: periksa nilai ppm dan pembacaan sensor.");
+        !isfinite(tempC) || !isfinite(uncalibratedTds) ||
+        uncalibratedTds <= 0.0f) {
+      Serial.println("Calibration failed: check the ppm value, probe, and DS18B20.");
       return;
     }
 
     tdsFactor = standardPpm / uncalibratedTds;
-    Serial.printf("Kalibrasi selesai: TDS_FACTOR=%.4f\n", tdsFactor);
-    Serial.println("Faktor hanya berlaku untuk rumus pada sketch ini dan reset saat board restart.");
-    Serial.println("Salin nilainya ke DEFAULT_TDS_FACTOR agar tersimpan permanen.");
+    Serial.printf("Calibration complete at %.2f C: TDS_FACTOR=%.4f\n",
+                  tempC, tdsFactor);
+    Serial.println("This reading is temperature-compensated to 25 C.");
+    Serial.println("Copy this factor into the main sketch and TDS monitor to save it.");
   } else {
-    Serial.println("Perintah tidak dikenal. Ketik h untuk bantuan.");
+    Serial.println("Unknown command. Type h for help.");
   }
 }
 
@@ -88,15 +109,15 @@ void setup() {
   analogReadResolution(12);
   analogSetPinAttenuation(PIN_TDS, ADC_11db);
   pinMode(PIN_TDS, INPUT);
+  temperatureBus.begin();
   delay(300);
 
-  Serial.println("=== Kalibrasi Modul TDS Analog ESP32 ===");
-  Serial.println("Serial Monitor only; tidak menggunakan LCD atau ADS1115.");
-  Serial.println("Kabel sinyal modul -> GPIO32; pastikan GND tersambung bersama.");
-  Serial.println("Ikuti label/datasheet untuk VCC, GND, dan SIG; jangan mengandalkan warna kabel.");
-  Serial.println("Tegangan SIG ke ESP32 harus maksimum 3.3 V.");
-  Serial.println("Suhu dianggap 25 C. Celupkan probe ke larutan standar sebelum kalibrasi.");
-  Serial.printf("TDS_FACTOR awal: %.2f\n", tdsFactor);
+  Serial.println();
+  Serial.println("=== ESP32 TDS Calibration with DS18B20 ===");
+  Serial.println("TDS signal: GPIO32 | DS18B20 data: GPIO4");
+  Serial.println("Keep the TDS probe and reference solution at a stable temperature.");
+  Serial.println("TDS will be temperature-compensated to 25 C using the DS18B20.");
+  Serial.printf("TDS_FACTOR initial value: %.4f\n", tdsFactor);
   printHelp();
 }
 
@@ -106,12 +127,22 @@ void loop() {
 
   const uint16_t raw = readAverageRaw();
   const float voltage = rawToVoltage(raw);
-  processSerialCommand(voltage);
+  const float tempC = readWaterTemperatureC();
 
-  const float tds = calculateTds(voltage, tdsFactor);
-  Serial.printf("ADC=%u | V=%.3f V | TDS=%.1f ppm | TDS_FACTOR=%.4f\n",
-                raw, voltage, tds, tdsFactor);
+  processSerialCommand(voltage, tempC);
+
+  if (!isfinite(tempC)) {
+    Serial.printf("ADC=%u | V=%.3f V | DS18B20 unavailable; TDS/calibration skipped.\n",
+                  raw, voltage);
+    return;
+  }
+
+  const float tds = calculateTds(voltage, tempC, tdsFactor);
+  Serial.printf("ADC=%u | V=%.3f V | Suhu=%.2f C | TDS=%.1f ppm | TDS_FACTOR=%.4f\n",
+                raw, voltage, tempC, tds, tdsFactor);
+
   if (raw >= 4090) {
-    Serial.println("Peringatan: ADC mendekati batas; cek tegangan output SIG.");
+    Serial.println("Warning: ADC near its limit; check the TDS signal voltage.");
   }
 }
+

@@ -6,9 +6,9 @@ constexpr uint8_t PIN_TURBIDITY = 35; // ESP32 ADC1 input
 constexpr uint32_t SAMPLE_INTERVAL_MS = 1000;
 constexpr uint8_t SAMPLE_COUNT = 32;
 
-constexpr uint16_t CLEAR_WATER_BASELINE_RAW = 1092;
+constexpr uint16_t TURBIDITY_BASELINE_RAW = 3847;
 
-uint16_t baselineRaw = CLEAR_WATER_BASELINE_RAW;
+uint16_t baselineRaw = TURBIDITY_BASELINE_RAW;
 bool hasBaseline = true;
 uint32_t lastSample = 0;
 
@@ -34,7 +34,7 @@ void setup() {
   delay(300);
   Serial.println("=== Relative Turbidity Comparator ===");
   Serial.println("No NTU calibration; no valves are controlled by this sketch.");
-  Serial.printf("Using clear-water baseline: ADC=%u\n", baselineRaw);
+  Serial.printf("Using reference baseline: ADC=%u\n", baselineRaw);
   printHelp();
 }
 

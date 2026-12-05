@@ -21,3 +21,6 @@ desktop.ini
 .env
 .env.*
 !.env.example
+
+# Local Wi-Fi and Firebase credentials
+/firmware/esp32/secrets.h

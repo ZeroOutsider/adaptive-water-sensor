@@ -2,33 +2,41 @@
 #include <OneWire.h>
 #include <DallasTemperature.h>
 #include <math.h>
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+#include "secrets.h"
+#include "firebase_root_ca.h"
 
-// Serial Monitor only: no Wi-Fi, Firebase, or cloud credentials are used.
+// Sensor decisions run locally; telemetry and valve commands sync with Firebase over HTTPS.
 namespace Config {
 // Example pins. Confirm the actual board and wiring before use.
 constexpr uint8_t PIN_PH = 34;
 constexpr uint8_t PIN_TURBIDITY = 35;
 constexpr uint8_t PIN_TDS = 32;
 constexpr uint8_t PIN_ONEWIRE = 4;
-constexpr uint8_t RELAY_STORAGE = 25; // IN1 / K1
-constexpr uint8_t RELAY_DRAIN = 26;   // IN2 / K2
+constexpr uint8_t RELAY_STORAGE = 26; // IN1 / K1
+constexpr uint8_t RELAY_DRAIN = 27;   // IN2 / K2
 
 // Provisional: verify the exact relay board without valve loads.
 constexpr bool RELAY_ACTIVE_LOW = true;
-constexpr uint32_t SAMPLE_INTERVAL_MS = 2000;
+constexpr uint32_t SAMPLE_INTERVAL_MS = 1000;
+constexpr uint32_t HISTORY_INTERVAL_MS = 30000;
+constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr uint32_t SWITCH_DEADTIME_MS = 1000; // determine by hardware testing
 constexpr uint8_t TURBIDITY_SAMPLE_COUNT = 32;
-constexpr uint16_t CLEAR_WATER_TURBIDITY_BASELINE_RAW = 1092;
+constexpr uint16_t TURBIDITY_BASELINE_RAW = 3847;
 constexpr uint16_t TURBIDITY_LOW_SIGNAL_ADC_MAX = 100;
 constexpr uint8_t PH_SAMPLE_COUNT = 100;
-constexpr uint32_t PH_SAMPLE_INTERVAL_MS = 10;
+constexpr uint16_t PH_SAMPLE_INTERVAL_US = 500;
 constexpr float PH_SLOPE = -0.00462373f;
 constexpr float PH_INTERCEPT = 16.66318f;
 
 constexpr float TURBIDITY_DELAY_THRESHOLD_PERCENT = -10.0f;
-constexpr float TDS_FACTOR = 0.8814f;
+constexpr float TDS_FACTOR = 0.7882f;
 
-// pH and TDS are bounded; turbidity uses the local clear-water ADC baseline.
+// pH and TDS are bounded; turbidity uses a local relative ADC baseline.
 constexpr float PH_MIN = 6.5f, PH_MAX = 8.5f;
 constexpr float TDS_MIN = 0.0f, TDS_MAX = 500.0f;
 }
@@ -52,6 +60,28 @@ Decision currentDecision = Decision::DELAY;
 bool storageOpen = false;
 bool drainOpen = false;
 uint32_t lastSample = 0;
+uint32_t lastHistoryUpload = 0;
+uint64_t lastCommandTimestamp = 0;
+bool commandBaselineLoaded = false;
+bool manualOverride = false;
+Decision manualDecision = Decision::DELAY;
+const char *currentReason = "Waiting for sensor sample";
+bool valveSwitchPending = false;
+Decision valveSwitchTarget = Decision::DELAY;
+uint32_t valveSwitchAt = 0;
+
+// Firebase networking runs on the other ESP32 core so HTTPS latency never
+// delays local sensor decisions or relay updates.
+portMUX_TYPE firebaseMux = portMUX_INITIALIZER_UNLOCKED;
+volatile int8_t pendingRemoteDecision = -1;
+volatile int8_t pendingRemoteOperationMode = -1;
+volatile bool pendingRemoteReturnToAuto = false;
+Readings latestReadings{};
+Decision latestDecision = Decision::DELAY;
+bool latestManualOverride = false;
+const char *latestReason = "Waiting for sensor sample";
+bool latestTelemetryAvailable = false;
+uint32_t telemetryGeneration = 0;
 
 void setRelay(uint8_t pin, bool energized) {
   const uint8_t activeLevel = Config::RELAY_ACTIVE_LOW ? LOW : HIGH;
@@ -68,21 +98,42 @@ void closeBothValves() {
 
 void applyDecision(Decision next) {
   if (next == Decision::DELAY) {
+    valveSwitchPending = false;
     closeBothValves();
+    currentDecision = Decision::DELAY;
+    return;
+  }
+
+  if (valveSwitchPending) {
+    if (next != valveSwitchTarget) {
+      valveSwitchTarget = next;
+      valveSwitchAt = millis() + Config::SWITCH_DEADTIME_MS;
+      closeBothValves();
+      currentDecision = Decision::DELAY;
+      return;
+    }
+    if (static_cast<int32_t>(millis() - valveSwitchAt) < 0) return;
+    valveSwitchPending = false;
+  } else if ((currentDecision == Decision::STORE && next == Decision::REJECT) ||
+             (currentDecision == Decision::REJECT && next == Decision::STORE)) {
+    // Break-before-make without blocking the sensor loop during dead time.
+    closeBothValves();
+    currentDecision = Decision::DELAY;
+    valveSwitchTarget = next;
+    valveSwitchAt = millis() + Config::SWITCH_DEADTIME_MS;
+    valveSwitchPending = true;
+    return;
+  } else if (next == currentDecision) {
+    return;
+  }
+
+  closeBothValves();
+  if (next == Decision::STORE) {
+    setRelay(Config::RELAY_STORAGE, true);
+    storageOpen = true;
   } else {
-    // Break-before-make: de-energize both channels before opening one.
-    closeBothValves();
-    if ((currentDecision == Decision::STORE && next == Decision::REJECT) ||
-        (currentDecision == Decision::REJECT && next == Decision::STORE)) {
-      delay(Config::SWITCH_DEADTIME_MS);
-    }
-    if (next == Decision::STORE) {
-      setRelay(Config::RELAY_STORAGE, true);
-      storageOpen = true;
-    } else {
-      setRelay(Config::RELAY_DRAIN, true);
-      drainOpen = true;
-    }
+    setRelay(Config::RELAY_DRAIN, true);
+    drainOpen = true;
   }
   currentDecision = next;
 }
@@ -91,7 +142,7 @@ uint16_t readAverageRaw(uint8_t pin, uint8_t sampleCount) {
   uint32_t sum = 0;
   for (uint8_t i = 0; i < sampleCount; ++i) {
     sum += analogRead(pin);
-    delay(2);
+    delayMicroseconds(250);
   }
   return static_cast<uint16_t>(sum / sampleCount);
 }
@@ -127,7 +178,7 @@ void readPh(float &value, float &averageAdc, bool &adcValid,
     if (i == 0 || raw > maximumAdc) maximumAdc = raw;
     adcAtRail = adcAtRail || raw == 0 || raw == 4095;
     sum += raw;
-    delay(Config::PH_SAMPLE_INTERVAL_MS);
+    delayMicroseconds(Config::PH_SAMPLE_INTERVAL_US);
   }
 
   averageAdc = sum / static_cast<float>(Config::PH_SAMPLE_COUNT);
@@ -172,14 +223,16 @@ Readings readSensors() {
   const float tdsV = readVoltage(Config::PIN_TDS);
   const int turbidityDelta =
       static_cast<int>(turbidityRaw) -
-      static_cast<int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW);
+      static_cast<int>(Config::TURBIDITY_BASELINE_RAW);
   const float turbidityChangePercent =
-      100.0f * turbidityDelta / Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW;
+      100.0f * turbidityDelta / Config::TURBIDITY_BASELINE_RAW;
 
-  temperatureBus.requestTemperatures();
+  // Use the conversion started during the previous sample. Conversion is
+  // asynchronous, so it cannot hold up the 1-second control loop.
   const float tempC = temperatureBus.getTempCByIndex(0);
   const float validTempC =
       (tempC == DEVICE_DISCONNECTED_C || !isfinite(tempC)) ? NAN : tempC;
+  temperatureBus.requestTemperatures();
 
   return {
     phValue,
@@ -221,7 +274,7 @@ Decision evaluate(const Readings &r, const char **reason) {
   }
   if (r.turbidityChangePercent <
       Config::TURBIDITY_DELAY_THRESHOLD_PERCENT) {
-    *reason = "Turbidity ADC is more than 10% below clear-water baseline";
+    *reason = "Turbidity ADC is more than 10% below reference baseline";
     return Decision::DELAY;
   }
   if (!isfinite(r.tds)) {
@@ -248,6 +301,53 @@ const char *decisionName(Decision d) {
   }
 }
 
+#include "firebase_transport.h"
+
+void firebaseTask(void *parameter) {
+  (void)parameter;
+  uint32_t lastWifiRetry = 0;
+  uint32_t lastCommandPoll = 0;
+  uint32_t publishedGeneration = 0;
+
+  for (;;) {
+    const uint32_t now = millis();
+    if (WiFi.status() != WL_CONNECTED &&
+        now - lastWifiRetry >= Config::WIFI_RETRY_INTERVAL_MS) {
+      lastWifiRetry = now;
+      WiFi.reconnect();
+    }
+
+    if (WiFi.status() == WL_CONNECTED) {
+      if (now - lastCommandPoll >= 1000) {
+        lastCommandPoll = now;
+        pollFirebaseCommand();
+      }
+
+      Readings readings;
+      Decision decision;
+      const char *reason;
+      uint32_t generation;
+      bool available;
+      bool manualMode;
+      portENTER_CRITICAL(&firebaseMux);
+      readings = latestReadings;
+      decision = latestDecision;
+      reason = latestReason;
+      generation = telemetryGeneration;
+      available = latestTelemetryAvailable;
+      manualMode = latestManualOverride;
+      portEXIT_CRITICAL(&firebaseMux);
+
+      if (available && generation != publishedGeneration) {
+        publishFirebaseData(readings, decision, reason, manualMode);
+        publishedGeneration = generation;
+      }
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(20));
+  }
+}
+
 void setup() {
   // Start with relay channels de-energized.
   const uint8_t inactiveLevel = Config::RELAY_ACTIVE_LOW ? HIGH : LOW;
@@ -261,28 +361,81 @@ void setup() {
   analogReadResolution(12);
   analogSetPinAttenuation(Config::PIN_PH, ADC_11db);
   temperatureBus.begin();
+  temperatureBus.setWaitForConversion(false);
+  temperatureBus.requestTemperatures();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID_VALUE, WIFI_PASSWORD_VALUE);
+  xTaskCreatePinnedToCore(firebaseTask, "firebase", 16384, nullptr, 1, nullptr, 0);
 
   Serial.println();
-  Serial.println("=== Adaptive Water Sensor: Serial Monitor Mode ===");
-  Serial.println("No Wi-Fi or Firebase connection is used.");
+  Serial.println("=== Adaptive Water Sensor: Firebase Mode ===");
+  Serial.println("Connecting to Wi-Fi; sensor decisions remain local.");
   Serial.println("Both valves start commanded CLOSED.");
   Serial.println("Verify relay polarity and GPIO voltage compatibility before connecting valve loads.");
   Serial.println("pH decision range: 6.5-8.5; outside this range both valves stay closed.");
   Serial.printf("TDS conversion uses calibrated factor %.4f and DS18B20 temperature compensation.\n",
                 Config::TDS_FACTOR);
-  Serial.printf("Turbidity DELAY threshold: below %.1f%% of clear-water ADC baseline.\n",
+  Serial.printf("Turbidity DELAY threshold: below %.1f%% of reference ADC baseline.\n",
                 Config::TURBIDITY_DELAY_THRESHOLD_PERCENT);
-  Serial.printf("Clear-water turbidity baseline: ADC=%u\n",
-                static_cast<unsigned int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW));
+  Serial.printf("Turbidity reference baseline: ADC=%u\n",
+                static_cast<unsigned int>(Config::TURBIDITY_BASELINE_RAW));
 }
 
 void loop() {
   if (millis() - lastSample < Config::SAMPLE_INTERVAL_MS) return;
-  lastSample = millis();
+  lastSample += Config::SAMPLE_INTERVAL_MS;
 
   const Readings r = readSensors();
-  const char *reason = "";
-  applyDecision(evaluate(r, &reason));
+  const char *automaticReason = "";
+  const Decision automaticDecision = evaluate(r, &automaticReason);
+
+  int8_t remoteDecision = -1;
+  int8_t remoteOperationMode = -1;
+  bool remoteReturnToAuto = false;
+  portENTER_CRITICAL(&firebaseMux);
+  remoteDecision = pendingRemoteDecision;
+  pendingRemoteDecision = -1;
+  remoteOperationMode = pendingRemoteOperationMode;
+  pendingRemoteOperationMode = -1;
+  remoteReturnToAuto = pendingRemoteReturnToAuto;
+  pendingRemoteReturnToAuto = false;
+  portEXIT_CRITICAL(&firebaseMux);
+  if (remoteOperationMode == 1) {
+    if (!manualOverride) manualDecision = currentDecision;
+    manualOverride = true;
+  } else if (remoteOperationMode == 0) {
+    manualOverride = false;
+  }
+  if (remoteDecision >= 0) {
+    manualDecision = static_cast<Decision>(remoteDecision);
+    manualOverride = !remoteReturnToAuto;
+  }
+
+  // A one-shot manual decision is honored for this sample, then AUTO resumes.
+  if (remoteDecision >= 0 && remoteReturnToAuto) {
+    currentReason = "One-time manual command from AquaSense app";
+    applyDecision(manualDecision);
+    manualOverride = false;
+  } else if (manualOverride) {
+    currentReason = "Manual command from AquaSense app";
+    applyDecision(manualDecision);
+  } else if (automaticDecision != Decision::STORE) {
+    manualOverride = false;
+    currentReason = automaticReason;
+    applyDecision(automaticDecision);
+  } else {
+    currentReason = automaticReason;
+    applyDecision(automaticDecision);
+  }
+
+  portENTER_CRITICAL(&firebaseMux);
+  latestReadings = r;
+  latestDecision = currentDecision;
+  latestManualOverride = manualOverride;
+  latestReason = currentReason;
+  latestTelemetryAvailable = true;
+  ++telemetryGeneration;
+  portEXIT_CRITICAL(&firebaseMux);
 
   Serial.println();
   const float phEstimatedVoltage = r.phAverageAdc * (3.3f / 4095.0f);
@@ -311,7 +464,7 @@ void loop() {
   Serial.printf("Turbidity ADC relatif (bukan NTU): %+.1f%% | ADC=%u (%.3f V) | baseline=%u | delta=%+d counts",
                 r.turbidityChangePercent,
                 static_cast<unsigned int>(r.turbidityRaw), r.turbidityVoltage,
-                static_cast<unsigned int>(Config::CLEAR_WATER_TURBIDITY_BASELINE_RAW),
+                static_cast<unsigned int>(Config::TURBIDITY_BASELINE_RAW),
                 r.turbidityDelta);
   if (r.turbidityRaw <= Config::TURBIDITY_LOW_SIGNAL_ADC_MAX) {
     Serial.print(" | PERIKSA: sinyal ADC sangat rendah, cek AO/kabel/catu daya");
@@ -334,7 +487,7 @@ void loop() {
     Serial.println("Suhu       : DS18B20 tidak terbaca");
   }
 
-  Serial.printf("Keputusan  : %s (%s)\n", decisionName(currentDecision), reason);
+  Serial.printf("Keputusan  : %s (%s)\n", decisionName(currentDecision), currentReason);
   Serial.printf("Valve      : storage %s | drain %s\n",
                 storageOpen ? "BUKA" : "TUTUP", drainOpen ? "BUKA" : "TUTUP");
 }

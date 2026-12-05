@@ -1,0 +1,17 @@
+{
+  "rules": {
+    "devices": {
+      "AWS-ESP32-01": {
+        ".read": true,
+        ".write": true,
+        "telemetry": {
+          "history": {
+            ".indexOn": [
+              "timestamp"
+            ]
+          }
+        }
+      }
+    }
+  }
+}
