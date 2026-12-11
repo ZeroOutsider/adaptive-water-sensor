@@ -24,3 +24,6 @@ desktop.ini
 
 # Local Wi-Fi and Firebase credentials
 /firmware/esp32/secrets.h
+
+# Local specification document
+/tech_spec.md
