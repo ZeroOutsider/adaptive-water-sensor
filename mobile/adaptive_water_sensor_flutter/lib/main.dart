@@ -440,13 +440,16 @@ class DashboardPage extends StatefulWidget {
 }
 
 class _DashboardPageState extends State<DashboardPage> {
+  static const _autoDelayConfirmMs = 7000;
   bool _autoDelayRequested = false;
   bool _autoDelayChoicePending = false;
+  DateTime? _autoDelaySince;
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.firebaseReady || widget.root == null)
+    if (!widget.firebaseReady || widget.root == null) {
       return _build(context, Reading.demo, false, demo: true);
+    }
     return StreamBuilder<DatabaseEvent>(
       stream: widget.root!.child('status/lastSeen').onValue,
       builder: (context, status) {
@@ -457,10 +460,11 @@ class _DashboardPageState extends State<DashboardPage> {
         return StreamBuilder<DatabaseEvent>(
           stream: widget.root!.child('telemetry/latest').onValue,
           builder: (context, snapshot) {
-            if (snapshot.hasError)
+            if (snapshot.hasError) {
               return _error(
                 'Firebase menolak akses. Periksa aturan Realtime Database.',
               );
+            }
             final value = snapshot.data?.snapshot.value;
             final data = value == null ? Reading.demo : Reading.from(value);
             if (value != null) _handleAutoDelay(data, online);
@@ -486,6 +490,7 @@ class _DashboardPageState extends State<DashboardPage> {
         data.message != oneTimeMessage) {
       _autoDelayRequested = false;
       _autoDelayChoicePending = false;
+      _autoDelaySince = null;
     }
     if (!online ||
         !telemetryFresh ||
@@ -495,6 +500,15 @@ class _DashboardPageState extends State<DashboardPage> {
         data.mode != 'DELAY' ||
         data.message == oneTimeMessage ||
         _autoDelayRequested) {
+      if (data.mode != 'DELAY' || data.operationMode != 'AUTO' || !online) {
+        _autoDelaySince = null;
+      }
+      return;
+    }
+    // Wait past transient adaptive stabilization windows before switching to MANUAL.
+    _autoDelaySince ??= DateTime.now();
+    if (DateTime.now().difference(_autoDelaySince!).inMilliseconds <
+        _autoDelayConfirmMs) {
       return;
     }
     _autoDelayRequested = true;
@@ -771,7 +785,7 @@ class DecisionCard extends StatelessWidget {
           width: 43,
           height: 43,
           decoration: BoxDecoration(
-            color: Colors.white.withOpacity(.1),
+            color: Colors.white.withValues(alpha: .1),
             borderRadius: BorderRadius.circular(13),
             border: Border.all(color: Colors.white24),
           ),
@@ -973,7 +987,7 @@ class PanelTitle extends StatelessWidget {
           ],
         ),
       ),
-      if (trailing != null) trailing!,
+      ?trailing,
     ],
   );
 }
@@ -1205,8 +1219,9 @@ class _HistoryPageState extends State<HistoryPage> {
           .limitToLast(500)
           .onValue,
       builder: (context, snapshot) {
-        if (snapshot.hasError)
+        if (snapshot.hasError) {
           return _HistoryError(message: snapshot.error.toString());
+        }
         final raw = snapshot.data?.snapshot.value;
         final readings = raw is Map
             ? raw.values
@@ -1807,10 +1822,11 @@ class ControlPage extends StatelessWidget {
   final Future<void> Function(String, bool) onCommand;
   @override
   Widget build(BuildContext context) {
-    if (!firebaseReady || root == null)
+    if (!firebaseReady || root == null) {
       return const _EmptyPage(
         text: 'Hubungkan aplikasi ke Firebase dan ESP32 untuk mengaktifkan kontrol.',
       );
+    }
     return StreamBuilder<DatabaseEvent>(
       stream: root!.child('status/lastSeen').onValue,
       builder: (context, status) {

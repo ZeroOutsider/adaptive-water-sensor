@@ -1,23 +1,22 @@
 # Adaptive Water Sensor
 
-An ESP32-based adaptive water quality monitoring system that monitors pH, turbidity, Total Dissolved Solids (TDS), and water temperature. The system integrates adaptive baseline modelling, anomaly detection, machine learning, sensor fusion, and automated decision-making to support water quality monitoring and water flow control.
+An ESP32-based adaptive water quality monitoring system that monitors pH, turbidity, Total Dissolved Solids (TDS), and water temperature. The system integrates anomaly-filtered adaptive baseline modelling (EWMA), noise-adaptive tolerance bands, Rate of Change (RoC) anomaly screening, and automated decision-making to support water quality monitoring and water flow control.
 
 ## Project Overview
 
-Adaptive Water Sensor is an Internet of Things (IoT) project designed to monitor water quality through multiple sensors and analyze measurement data using adaptive algorithms and machine learning techniques.
+Adaptive Water Sensor is an Internet of Things (IoT) project designed to monitor water quality through multiple sensors and evaluate measurement data using hard safety limits combined with lightweight, on-device adaptive baseline and stability logic.
 
 The system uses an ESP32 as its main microcontroller to collect sensor readings, process data, communicate with Firebase Realtime Database, and control two solenoid valves through a relay module.
 
-A Flutter-based Android application is planned to provide real-time monitoring, historical data visualization, and remote control.
+A Flutter-based Android application provides real-time monitoring, historical data visualization, and remote control.
 
 ## Key Features
 
 - **Multi-Sensor Monitoring:** Measures pH, turbidity, TDS, and water temperature.
-- **Adaptive Baseline Modelling:** Uses Exponentially Weighted Moving Average (EWMA) to update sensor baselines.
-- **Anomaly Detection:** Combines threshold checking, Rate of Change (RoC), and Isolation Forest.
-- **Water Quality Classification:** Uses Random Forest to classify water quality conditions.
-- **Weighted Sensor Fusion:** Combines information from multiple sensor readings.
-- **Confidence Score:** Evaluates the confidence of classification results.
+- **Anomaly-Filtered Adaptive Baseline:** Updates per-sensor EWMA baselines and running deviations only on clean `STORE` samples.
+- **RoC & Baseline Deviation Screening:** Detects sudden signal spikes and shifts relative to the learned baseline, holding flow in `DELAY` until stable.
+- **Noise-Adaptive Tolerance & Hard Safety Limits:** Widens boundary `DELAY` margins when sensor variance rises while keeping hard `REJECT` limits fixed.
+- **Stability Confirmation (Anti-Chattering):** Requires consecutive consistent samples before transitioning into `STORE` or `REJECT`.
 - **Automated Decision-Making:** Implements STORE, DELAY, and REJECT decision modes.
 - **Automated Valve Control:** Controls two 12V solenoid valves using a 4-channel relay module.
 - **Cloud Integration:** Uses Firebase Realtime Database for data storage and communication.
@@ -86,31 +85,25 @@ The two power sources are kept separate. Signal connections between the ESP32 an
 The system consists of the following main stages:
 
 1. **Sensor Data Acquisition:** Collects pH, turbidity, TDS, and temperature readings.
-2. **Adaptive Baseline Modelling:** Updates sensor reference values using EWMA.
-3. **Initial Anomaly Screening:** Checks sensor thresholds and Rate of Change (RoC).
-4. **Anomaly Detection:** Identifies abnormal measurement patterns using Isolation Forest.
-5. **Water Quality Classification:** Classifies water conditions using Random Forest.
-6. **Sensor Fusion:** Combines sensor information through Weighted Sensor Fusion.
-7. **Confidence Evaluation:** Calculates the confidence of classification results.
-8. **Decision Engine:** Determines STORE, DELAY, or REJECT actions.
-9. **Cloud Communication:** Sends measurement data and control information to Firebase.
-10. **Automated Control:** Controls the solenoid valves through the relay module.
-11. **Mobile Monitoring:** Displays monitoring information through the Flutter Android application.
+2. **Calibration & Compensation:** Applies two-point pH calibration with temperature compensation, temperature-compensated TDS conversion, and empirical turbidity KAL calculation.
+3. **Sensor Validation & Hard Limits:** Checks for disconnected sensors, ADC rail readings, calibration ranges, and hard `REJECT` boundaries.
+4. **Adaptive Baseline & Anomaly Screening:** Evaluates Rate of Change (RoC), noise-adaptive tolerance bands, and deviation from the anomaly-filtered EWMA baseline.
+5. **Confirmation & Decision Engine:** Applies consecutive sample confirmation to select STORE, DELAY, or REJECT without relay chattering.
+6. **Cloud Communication:** Sends measurement data and receives control commands via Firebase Realtime Database.
+7. **Automated Control:** Controls the solenoid valves through the relay module with a break-before-make interlock.
+8. **Mobile Monitoring:** Displays monitoring information through the Flutter Android application.
 
-## Algorithms & Methods
+## Decision Methods
 
-| Algorithm / Method | Function |
+| Method | Function |
 |---|---|
-| EWMA | Adaptive baseline estimation |
-| Threshold Detection | Checks readings against configured limits |
-| Rate of Change (RoC) | Detects sudden changes in sensor readings |
-| Isolation Forest | Detects anomalous data patterns |
-| Random Forest | Classifies water quality conditions |
-| Weighted Sensor Fusion | Combines information from multiple sensors |
-| Confidence Score | Evaluates classification confidence |
+| Calibration & Compensation | Converts raw ADC readings with DS18B20 temperature compensation |
+| Hard Safety Limits | Enforces fixed outer boundaries so slow drift cannot bypass `REJECT` |
+| Anomaly-Filtered EWMA | Tracks normal water baseline and running deviation only on clean samples |
+| Rate of Change & Deviation | Flags sudden jumps or shifts relative to the learned baseline as `DELAY` |
+| Noise-Adaptive Tolerance | Widens inner `DELAY` caution bands when running sensor variance increases |
+| Confirmation Hysteresis | Requires consecutive consistent samples before entering `STORE` or `REJECT` |
 | Decision Engine | Determines STORE, DELAY, or REJECT decisions |
-
-Machine learning models will be developed, trained, and evaluated using collected sensor data. Their implementation will be adapted to the computational capabilities of the ESP32 and the system architecture.
 
 ## Firebase Realtime Database
 
@@ -151,7 +144,6 @@ AdaptiveWaterSensor/
 ## Software & Technologies
 
 - **Arduino IDE / C++** – ESP32 firmware development.
-- **Python** – Dataset processing, machine learning development, and model training.
 - **Firebase Realtime Database** – Cloud data storage and communication.
 - **Flutter / Dart** – Android application development.
 
@@ -165,9 +157,8 @@ The project is being developed progressively through the following stages:
 - [ ] ESP32 firmware development.
 - [ ] Sensor data acquisition and testing.
 - [ ] Firebase Realtime Database integration.
-- [ ] Historical data collection and dataset preparation.
-- [ ] Adaptive baseline and anomaly detection implementation.
-- [ ] Machine learning model development and evaluation.
+- [ ] Historical data collection and validation.
+- [ ] Rule-based decision logic and fault handling.
 - [ ] Automated relay and solenoid valve control.
 - [ ] Flutter Android application development.
 - [ ] Full system integration and testing.
@@ -180,7 +171,7 @@ Aggarwal, A., Khajuria, K., Jha, A., & Sinha, J. K. (2026). Adaptive multi-senso
 
 **DOI:** https://doi.org/10.1016/j.jwpe.2026.110769
 
-The research provides a methodological reference for adaptive baseline modelling, anomaly detection, sensor fusion, machine learning classification, and autonomous decision-making.
+The research provides a methodological reference for multi-sensor water quality monitoring and autonomous decision-making.
 
 The hardware configuration and implementation are adapted to the available components and requirements of this project.
 

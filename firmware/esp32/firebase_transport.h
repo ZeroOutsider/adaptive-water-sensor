@@ -78,6 +78,10 @@ String makeTelemetryJson(const Readings &r, Decision decision, const char *reaso
   data["message"] = reason;
   data["valves"]["storage"] = storageOpen;
   data["valves"]["drain"] = drainOpen;
+  data["adaptive"]["ready"] = r.adaptiveReady;
+  if (isfinite(r.phBaseline)) data["adaptive"]["phBaseline"] = r.phBaseline;
+  if (isfinite(r.tdsBaseline)) data["adaptive"]["tdsBaseline"] = r.tdsBaseline;
+  if (isfinite(r.turbidityBaseline)) data["adaptive"]["turbidityBaseline"] = r.turbidityBaseline;
   data["timestamp"][".sv"] = "timestamp";
   String json;
   serializeJson(data, json);

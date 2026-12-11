@@ -44,6 +44,34 @@ constexpr float TDS_VALIDATION_MAE_PPM = 12.0f;
 // Local limits; turbidity KAL is an empirical index, not NTU.
 constexpr float PH_MIN = 6.5f, PH_MAX = 8.5f;
 constexpr float TDS_MIN = 0.0f, TDS_MAX = 500.0f;
+
+// Adaptive baseline (anomaly-filtered EWMA) and stability gating.
+constexpr float EWMA_ALPHA = 0.05f;
+constexpr float EWMA_WARMUP_ALPHA = 0.25f;
+constexpr float EWMA_DEV_ALPHA = 0.10f;
+constexpr uint16_t BASELINE_WARMUP_SAMPLES = 5;
+constexpr uint8_t STORE_CONFIRM_SAMPLES = 3;
+constexpr uint8_t REJECT_CONFIRM_SAMPLES = 2;
+constexpr uint8_t STEADY_SHIFT_CONFIRM_SAMPLES = 5;
+
+constexpr float PH_ROC_MAX = 0.35f;
+constexpr float PH_DEV_MAX = 0.50f;
+constexpr float PH_MIN_NOISE_FLOOR = 0.03f;
+constexpr float PH_ADAPTIVE_NOISE_GAIN = 1.5f;
+constexpr float PH_ADAPTIVE_NOISE_CAP = 0.15f;
+
+constexpr float TDS_ROC_MAX_PPM = 40.0f;
+constexpr float TDS_DEV_MAX_PPM = 80.0f;
+constexpr float TDS_MIN_NOISE_FLOOR = 5.0f;
+constexpr float TDS_ADAPTIVE_NOISE_GAIN = 1.5f;
+constexpr float TDS_ADAPTIVE_NOISE_CAP = 25.0f;
+
+constexpr float TURB_ROC_MAX_KAL = 10.0f;
+constexpr float TURB_DEV_MAX_KAL = 15.0f;
+constexpr float TURB_MIN_NOISE_FLOOR = 1.5f;
+constexpr float TURB_CLEAR_MAX_KAL = 49.0f;
+constexpr float TURB_ADAPTIVE_NOISE_GAIN = 1.5f;
+constexpr float TURB_ADAPTIVE_NOISE_CAP = 6.0f;
 }
 
 OneWire oneWire(Config::PIN_ONEWIRE);
@@ -58,8 +86,43 @@ struct Readings {
   uint16_t turbidityRaw;
   float turbidityKal;
   float turbidityVoltage, tdsVoltage;
+  bool adaptiveReady;
+  float phBaseline, tdsBaseline, turbidityBaseline;
+};
+struct AdaptiveChannel {
+  bool initialized = false;
+  uint16_t cleanCount = 0;
+  float baseline = 0.0f;
+  float deviation = 0.0f;
+  float lastValue = NAN;
+};
+struct AdaptiveSpec {
+  float rocMax;
+  float devMax;
+  float minNoiseFloor;
+  float noiseGain;
+  float noiseCap;
 };
 enum class Decision { STORE, DELAY, REJECT };
+
+namespace Config {
+constexpr AdaptiveSpec PH_ADAPTIVE_SPEC{
+    PH_ROC_MAX, PH_DEV_MAX, PH_MIN_NOISE_FLOOR,
+    PH_ADAPTIVE_NOISE_GAIN, PH_ADAPTIVE_NOISE_CAP};
+constexpr AdaptiveSpec TDS_ADAPTIVE_SPEC{
+    TDS_ROC_MAX_PPM, TDS_DEV_MAX_PPM, TDS_MIN_NOISE_FLOOR,
+    TDS_ADAPTIVE_NOISE_GAIN, TDS_ADAPTIVE_NOISE_CAP};
+constexpr AdaptiveSpec TURB_ADAPTIVE_SPEC{
+    TURB_ROC_MAX_KAL, TURB_DEV_MAX_KAL, TURB_MIN_NOISE_FLOOR,
+    TURB_ADAPTIVE_NOISE_GAIN, TURB_ADAPTIVE_NOISE_CAP};
+}
+
+AdaptiveChannel phChannel{};
+AdaptiveChannel tdsChannel{};
+AdaptiveChannel turbidityChannel{};
+uint8_t storeConfirmStreak = 0;
+uint8_t rejectConfirmStreak = 0;
+uint8_t steadyShiftStreak = 0;
 
 Decision currentDecision = Decision::DELAY;
 bool storageOpen = false;
@@ -250,70 +313,252 @@ Readings readSensors() {
     validTempC,
     phAverageAdc, phAdcValid, phInDecisionRange, phMinAdc, phMaxAdc,
     turbidityRaw, turbidityKal,
-    turbidityV, tdsV
+    turbidityV, tdsV,
+    false, NAN, NAN, NAN
   };
 }
 
 bool validRange(float low, float high) {
   return isfinite(low) && isfinite(high) && low <= high;
 }
-bool within(float value, float low, float high) {
-  return validRange(low, high) && value >= low && value <= high;
+
+float adaptiveTolerance(const AdaptiveChannel &ch, float baseTolerance,
+                        const AdaptiveSpec &spec) {
+  if (!ch.initialized || ch.cleanCount < Config::BASELINE_WARMUP_SAMPLES) {
+    return baseTolerance;
+  }
+  const float excess =
+      ch.deviation > spec.minNoiseFloor ? (ch.deviation - spec.minNoiseFloor) : 0.0f;
+  const float extra = fminf(spec.noiseCap, spec.noiseGain * excess);
+  return baseTolerance + extra;
 }
 
-Decision evaluate(const Readings &r, const char **reason) {
+bool hasRateOfChangeAnomaly(const AdaptiveChannel &ch, float value,
+                            const AdaptiveSpec &spec) {
+  return isfinite(ch.lastValue) && fabsf(value - ch.lastValue) > spec.rocMax;
+}
+
+bool hasBaselineDeviationAnomaly(const AdaptiveChannel &ch, float value,
+                                 const AdaptiveSpec &spec) {
+  if (!ch.initialized || ch.cleanCount < Config::BASELINE_WARMUP_SAMPLES) {
+    return false;
+  }
+  const float threshold = fmaxf(spec.devMax, 3.0f * ch.deviation);
+  return fabsf(value - ch.baseline) > threshold;
+}
+
+void updateAdaptiveBaseline(AdaptiveChannel &ch, float value,
+                            const AdaptiveSpec &spec, bool reanchor) {
+  if (!isfinite(value)) return;
+  if (!ch.initialized || reanchor) {
+    ch.initialized = true;
+    ch.baseline = value;
+    ch.deviation = spec.minNoiseFloor;
+    ch.cleanCount = reanchor ? Config::BASELINE_WARMUP_SAMPLES : 1;
+    return;
+  }
+  const float err = fabsf(value - ch.baseline);
+  const float alpha = ch.cleanCount < Config::BASELINE_WARMUP_SAMPLES
+                          ? Config::EWMA_WARMUP_ALPHA
+                          : Config::EWMA_ALPHA;
+  ch.baseline = alpha * value + (1.0f - alpha) * ch.baseline;
+  ch.deviation =
+      Config::EWMA_DEV_ALPHA * err + (1.0f - Config::EWMA_DEV_ALPHA) * ch.deviation;
+  if (ch.cleanCount < 65535) ++ch.cleanCount;
+}
+
+void resetDecisionStreaks() {
+  storeConfirmStreak = 0;
+  rejectConfirmStreak = 0;
+  steadyShiftStreak = 0;
+}
+
+void recordAllLastValues(const Readings &r) {
+  phChannel.lastValue = r.ph;
+  tdsChannel.lastValue = r.tds;
+  turbidityChannel.lastValue = r.turbidityKal;
+}
+
+void updateAllBaselines(const Readings &r, bool reanchor) {
+  updateAdaptiveBaseline(phChannel, r.ph, Config::PH_ADAPTIVE_SPEC, reanchor);
+  updateAdaptiveBaseline(tdsChannel, r.tds, Config::TDS_ADAPTIVE_SPEC, reanchor);
+  updateAdaptiveBaseline(turbidityChannel, r.turbidityKal,
+                         Config::TURB_ADAPTIVE_SPEC, reanchor);
+}
+
+void copyBaselineSnapshot(Readings &r) {
+  r.adaptiveReady = phChannel.initialized && tdsChannel.initialized &&
+                    turbidityChannel.initialized &&
+                    phChannel.cleanCount >= Config::BASELINE_WARMUP_SAMPLES;
+  r.phBaseline = phChannel.initialized ? phChannel.baseline : NAN;
+  r.tdsBaseline = tdsChannel.initialized ? tdsChannel.baseline : NAN;
+  r.turbidityBaseline =
+      turbidityChannel.initialized ? turbidityChannel.baseline : NAN;
+}
+
+Decision evaluate(Readings &r, const char **reason, bool allowBaselineUpdate) {
   if (!isfinite(r.temperature)) {
+    phChannel.lastValue = NAN;
+    tdsChannel.lastValue = NAN;
+    resetDecisionStreaks();
+    copyBaselineSnapshot(r);
     *reason = "DS18B20 reading invalid or sensor disconnected";
     return Decision::DELAY;
   }
   if (!isfinite(r.ph)) {
+    phChannel.lastValue = NAN;
+    resetDecisionStreaks();
+    copyBaselineSnapshot(r);
     *reason = "pH ADC reading unavailable or temperature compensation invalid";
     return Decision::DELAY;
   }
   if (!validRange(Config::PH_MIN, Config::PH_MAX)) {
+    resetDecisionStreaks();
+    copyBaselineSnapshot(r);
     *reason = "pH decision limits not configured";
-    return Decision::DELAY;
-  }
-  if (r.ph < Config::PH_MIN - Config::PH_VALIDATION_MAE ||
-      r.ph > Config::PH_MAX + Config::PH_VALIDATION_MAE) {
-    *reason = "pH outside safe range beyond validation tolerance";
-    return Decision::REJECT;
-  }
-  if (r.ph < Config::PH_MIN + Config::PH_VALIDATION_MAE ||
-      r.ph > Config::PH_MAX - Config::PH_VALIDATION_MAE) {
-    *reason = "pH in boundary validation-tolerance band; waiting for confirmation";
     return Decision::DELAY;
   }
   if (!isfinite(r.turbidityKal) || r.turbidityKal < 0.0f ||
       r.turbidityKal > 150.0f) {
+    turbidityChannel.lastValue = NAN;
+    resetDecisionStreaks();
+    copyBaselineSnapshot(r);
     *reason = "Turbidity reading outside calibration range (0-150 KAL)";
     return Decision::DELAY;
   }
-  if (r.turbidityKal > 75.0f) {
-    *reason = "Turbidity: sangat keruh (KAL > 75)";
-    return Decision::REJECT;
-  }
-  if (r.turbidityKal > 49.0f) {
-    *reason = "Turbidity: keruh (KAL 50-75)";
-    return Decision::REJECT;
-  }
   if (!isfinite(r.tds)) {
+    tdsChannel.lastValue = NAN;
+    resetDecisionStreaks();
+    copyBaselineSnapshot(r);
     *reason = "TDS calculation invalid";
     return Decision::DELAY;
   }
   if (!validRange(Config::TDS_MIN, Config::TDS_MAX)) {
+    resetDecisionStreaks();
+    copyBaselineSnapshot(r);
     *reason = "Decision limits not configured";
     return Decision::DELAY;
   }
-  if (r.tds > Config::TDS_MAX + Config::TDS_VALIDATION_MAE_PPM) {
-    *reason = "TDS outside configured limit beyond validation tolerance";
-    return Decision::REJECT;
+
+  // Hard safety limits take precedence over adaptive baselines so gradual drift
+  // can never push unsafe water into STORE.
+  const char *rejectReason = nullptr;
+  if (r.ph < Config::PH_MIN - Config::PH_VALIDATION_MAE ||
+      r.ph > Config::PH_MAX + Config::PH_VALIDATION_MAE) {
+    rejectReason = "pH outside safe range beyond validation tolerance";
+  } else if (r.turbidityKal > 75.0f) {
+    rejectReason = "Turbidity: sangat keruh (KAL > 75)";
+  } else if (r.turbidityKal > Config::TURB_CLEAR_MAX_KAL) {
+    rejectReason = "Turbidity: keruh (KAL 50-75)";
+  } else if (r.tds > Config::TDS_MAX + Config::TDS_VALIDATION_MAE_PPM) {
+    rejectReason = "TDS outside configured limit beyond validation tolerance";
   }
-  if (r.tds > Config::TDS_MAX - Config::TDS_VALIDATION_MAE_PPM) {
-    *reason = "TDS in boundary validation-tolerance band; waiting for confirmation";
+
+  if (rejectReason != nullptr) {
+    recordAllLastValues(r);
+    storeConfirmStreak = 0;
+    steadyShiftStreak = 0;
+    if (rejectConfirmStreak < 255) ++rejectConfirmStreak;
+    copyBaselineSnapshot(r);
+    if (currentDecision == Decision::REJECT ||
+        rejectConfirmStreak >= Config::REJECT_CONFIRM_SAMPLES) {
+      *reason = rejectReason;
+      return Decision::REJECT;
+    }
+    *reason = "Unsafe reading detected; confirming before REJECT";
     return Decision::DELAY;
   }
-  *reason = "All readings are within configured limits";
+  rejectConfirmStreak = 0;
+
+  // Noise-adaptive boundary caution bands widen DELAY when signal variance rises.
+  const float phTol = adaptiveTolerance(phChannel, Config::PH_VALIDATION_MAE,
+                                        Config::PH_ADAPTIVE_SPEC);
+  const float tdsTol = adaptiveTolerance(
+      tdsChannel, Config::TDS_VALIDATION_MAE_PPM, Config::TDS_ADAPTIVE_SPEC);
+  const float turbMargin =
+      adaptiveTolerance(turbidityChannel, 0.0f, Config::TURB_ADAPTIVE_SPEC);
+
+  if (r.ph < Config::PH_MIN + phTol || r.ph > Config::PH_MAX - phTol) {
+    recordAllLastValues(r);
+    storeConfirmStreak = 0;
+    steadyShiftStreak = 0;
+    copyBaselineSnapshot(r);
+    *reason = "pH in adaptive tolerance band; waiting for confirmation";
+    return Decision::DELAY;
+  }
+  if (r.turbidityKal > Config::TURB_CLEAR_MAX_KAL - turbMargin) {
+    recordAllLastValues(r);
+    storeConfirmStreak = 0;
+    steadyShiftStreak = 0;
+    copyBaselineSnapshot(r);
+    *reason = "Turbidity near limit with elevated variance; waiting";
+    return Decision::DELAY;
+  }
+  if (r.tds > Config::TDS_MAX - tdsTol) {
+    recordAllLastValues(r);
+    storeConfirmStreak = 0;
+    steadyShiftStreak = 0;
+    copyBaselineSnapshot(r);
+    *reason = "TDS in adaptive tolerance band; waiting for confirmation";
+    return Decision::DELAY;
+  }
+
+  // Anomaly detection against previous sample (RoC) and learned clean baseline.
+  const bool rocAnomaly =
+      hasRateOfChangeAnomaly(phChannel, r.ph, Config::PH_ADAPTIVE_SPEC) ||
+      hasRateOfChangeAnomaly(tdsChannel, r.tds, Config::TDS_ADAPTIVE_SPEC) ||
+      hasRateOfChangeAnomaly(turbidityChannel, r.turbidityKal,
+                             Config::TURB_ADAPTIVE_SPEC);
+  const bool devAnomaly =
+      hasBaselineDeviationAnomaly(phChannel, r.ph, Config::PH_ADAPTIVE_SPEC) ||
+      hasBaselineDeviationAnomaly(tdsChannel, r.tds, Config::TDS_ADAPTIVE_SPEC) ||
+      hasBaselineDeviationAnomaly(turbidityChannel, r.turbidityKal,
+                                  Config::TURB_ADAPTIVE_SPEC);
+  recordAllLastValues(r);
+
+  if (rocAnomaly) {
+    storeConfirmStreak = 0;
+    steadyShiftStreak = 0;
+    copyBaselineSnapshot(r);
+    *reason = "Sudden sensor jump detected (RoC); stabilizing";
+    return Decision::DELAY;
+  }
+
+  if (devAnomaly) {
+    storeConfirmStreak = 0;
+    if (allowBaselineUpdate && steadyShiftStreak < 255) {
+      ++steadyShiftStreak;
+    }
+    if (allowBaselineUpdate &&
+        steadyShiftStreak >= Config::STEADY_SHIFT_CONFIRM_SAMPLES) {
+      // Sustained steady reading within hard limits: adapt baseline to new source.
+      updateAllBaselines(r, true);
+      steadyShiftStreak = 0;
+      storeConfirmStreak = Config::STORE_CONFIRM_SAMPLES;
+      copyBaselineSnapshot(r);
+      *reason = "Adaptive baseline updated to new steady water source";
+      return Decision::STORE;
+    }
+    copyBaselineSnapshot(r);
+    *reason = "Reading deviates from adaptive baseline; verifying stability";
+    return Decision::DELAY;
+  }
+
+  steadyShiftStreak = 0;
+  if (allowBaselineUpdate) {
+    updateAllBaselines(r, false);
+  }
+  copyBaselineSnapshot(r);
+
+  if (storeConfirmStreak < 255) ++storeConfirmStreak;
+  if (storeConfirmStreak < Config::STORE_CONFIRM_SAMPLES) {
+    *reason = "Readings safe; confirming stability before STORE";
+    return Decision::DELAY;
+  }
+
+  *reason = phChannel.cleanCount >= Config::BASELINE_WARMUP_SAMPLES
+                ? "Readings safe and consistent with adaptive baseline"
+                : "Readings within configured limits";
   return Decision::STORE;
 }
 
@@ -413,9 +658,7 @@ void loop() {
   if (millis() - lastSample < Config::SAMPLE_INTERVAL_MS) return;
   lastSample += Config::SAMPLE_INTERVAL_MS;
 
-  const Readings r = readSensors();
-  const char *automaticReason = "";
-  const Decision automaticDecision = evaluate(r, &automaticReason);
+  Readings r = readSensors();
 
   int8_t remoteDecision = -1;
   int8_t remoteOperationMode = -1;
@@ -439,8 +682,14 @@ void loop() {
     manualOverride = !remoteReturnToAuto;
   }
 
+  const char *automaticReason = "";
+  const bool allowBaselineUpdate =
+      !manualOverride && !(remoteDecision >= 0 && remoteReturnToAuto);
+  const Decision automaticDecision =
+      evaluate(r, &automaticReason, allowBaselineUpdate);
+
   // MANUAL follows app commands. An AUTO/DELAY one-time choice is applied
-  // for this sample only; the normal rule-based AUTO decision resumes next sample.
+  // for this sample only; the adaptive AUTO decision resumes next sample.
   if (remoteDecision >= 0 && remoteReturnToAuto) {
     currentReason = "One-time user choice from AUTO/DELAY";
     applyDecision(manualDecision);
@@ -513,6 +762,11 @@ void loop() {
     Serial.println("Suhu       : DS18B20 tidak terbaca");
   }
 
+  if (phChannel.initialized) {
+    Serial.printf("Baseline   : pH=%.2f | TDS=%.1f ppm | Kekeruhan=%.1f KAL (%s)\n",
+                  r.phBaseline, r.tdsBaseline, r.turbidityBaseline,
+                  r.adaptiveReady ? "aktif" : "warm-up");
+  }
   Serial.printf("Keputusan  : %s (%s)\n", decisionName(currentDecision), currentReason);
   Serial.printf("Valve      : storage %s | drain %s\n",
                 storageOpen ? "BUKA" : "TUTUP", drainOpen ? "BUKA" : "TUTUP");

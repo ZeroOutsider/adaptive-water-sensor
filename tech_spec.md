@@ -13,8 +13,8 @@ The ESP32 is responsible for sensor acquisition and physical actuator control. F
 
 - Monitor water quality using pH, turbidity, TDS, and temperature sensors.
 - Collect and store sensor measurements.
-- Detect abnormal readings and potential anomalies.
-- Apply adaptive analysis and classification methods.
+- Detect abnormal readings and sensor faults.
+- Evaluate measurements against configured quality limits and tolerance bands.
 - Determine one of three system decisions: `STORE`, `DELAY`, or `REJECT`.
 - Automatically control two solenoid valves.
 - Provide real-time monitoring through a Flutter Android application.
@@ -471,7 +471,6 @@ The complete manual override policy for STORE and REJECT must be defined separat
 | Mobile application | Flutter |
 | Programming language | Dart |
 | Database | Firebase Realtime Database |
-| Machine learning development | Python |
 | Version control | Git and GitHub |
 
 ### 6.1 Firmware
@@ -481,7 +480,7 @@ The firmware handles:
 - Sensor initialization and acquisition.
 - Sensor calibration and validation.
 - Data processing.
-- Anomaly screening.
+- Limit and tolerance-band checking.
 - Decision generation.
 - Relay and valve control.
 - Firebase communication.
@@ -494,77 +493,34 @@ Flutter is used for Android application development.
 
 The mobile application must display the values and statuses received from Firebase. It must not independently determine physical valve output levels.
 
-### 6.3 Machine Learning Environment
-
-Python is used for:
-
-- Dataset preparation.
-- Data analysis.
-- Model training.
-- Model evaluation.
-- Parameter optimization.
-
-Deployment of trained models to ESP32 has not yet been finalized. Do not assume that the full Python model runs directly on ESP32.
-
 ---
 
 ## 7. Data Processing and Decision Methods
 
-The planned processing pipeline includes:
+The processing pipeline running on the ESP32 includes:
 
 1. Sensor acquisition.
-2. Data validation.
-3. Adaptive baseline calculation.
-4. Threshold and Rate of Change screening.
-5. Anomaly detection.
-6. Sensor fusion.
-7. Classification.
-8. Confidence calculation.
-9. Decision generation.
+2. Calibration and temperature compensation.
+3. Data and range validation.
+4. Hard safety limit checks and noise-adaptive tolerance-band screening.
+5. Rate of Change (RoC) and anomaly-filtered EWMA baseline screening.
+6. Consecutive stability confirmation and decision generation.
 
-### 7.1 EWMA Adaptive Baseline
+### 7.1 Anomaly-Filtered EWMA Adaptive Baseline
 
-Exponentially Weighted Moving Average (EWMA) is planned to maintain an adaptive baseline for sensor readings.
+The firmware maintains an Exponentially Weighted Moving Average (EWMA) baseline and running mean absolute deviation for pH, TDS, and turbidity KAL. Baseline updates occur only when readings pass all safety checks as anomaly-free (`STORE` candidates), preventing contaminated samples from corrupting the reference.
 
-The smoothing parameter and initialization strategy must be determined through experiments.
+If readings shift steadily to a new safe water level within all hard limits for a configured confirmation window (`STEADY_SHIFT_CONFIRM_SAMPLES`), the baseline re-anchors to the new steady source.
 
-### 7.2 Threshold and Rate of Change
+### 7.2 Hard Safety Limits and Noise-Adaptive Tolerance
 
-Threshold screening checks whether measurements exceed configured boundaries.
+Hard `REJECT` limits remain fixed (`pH 6.5–8.5 ± 0.09`, `TDS ≤ 500 + 12 ppm`, `turbidity KAL > 49`) so slow drift cannot push unsafe water into `STORE`. Inner `DELAY` caution margins automatically widen when running sensor deviation exceeds the nominal noise floor.
 
-Rate of Change screening detects sudden changes between consecutive readings.
+### 7.3 Rate of Change and Confirmation Hysteresis
 
-Threshold values and acceptable rates of change must be supported by appropriate references, calibration, and experimental data.
+Consecutive-sample Rate of Change (RoC) checks flag sudden spikes as `DELAY`. Transitions into `STORE` or `REJECT` require consecutive consistent samples (`STORE_CONFIRM_SAMPLES`, `REJECT_CONFIRM_SAMPLES`) to avoid relay chattering on transient ADC noise.
 
-### 7.3 Isolation Forest
-
-Isolation Forest is planned as an unsupervised anomaly detection method.
-
-Its purpose is to identify potentially abnormal measurement patterns.
-
-Training parameters and evaluation must be documented after dataset collection.
-
-### 7.4 Random Forest
-
-Random Forest is planned as a classification method.
-
-The classification dataset must be labeled using an appropriate and documented water-quality decision reference.
-
-Do not invent training results or claim a trained model is available before implementation and evaluation.
-
-### 7.5 Weighted Sensor Fusion
-
-Sensor fusion is planned to combine information from multiple sensors.
-
-Sensor weights must be determined using justified methodology and experimental evaluation.
-
-### 7.6 Confidence Score
-
-The system plans to calculate a confidence score to describe the reliability of the generated decision.
-
-The calculation and decision boundaries remain to be defined.
-
-### 7.7 Decision Engine
+### 7.4 Decision Engine
 
 The Decision Engine produces one of:
 
@@ -574,7 +530,7 @@ The Decision Engine produces one of:
 
 The Engine must ensure that the generated decision is consistent with the required valve mapping in Section 4.
 
-The treatment of sensor faults, missing data, and low-confidence classifications must be specified and tested before deployment. Do not silently treat every sensor fault as REJECT without a documented policy.
+The treatment of sensor faults and missing data must be specified and tested before deployment. Do not silently treat every sensor fault as REJECT without a documented policy.
 
 ---
 
@@ -647,18 +603,7 @@ The firmware and Flutter application are maintained in the same GitHub repositor
 - Display commanded valve states.
 - Implement manual request interface.
 
-### Phase 6 — Data Collection and Machine Learning
-
-- Collect measurement data.
-- Prepare and label the dataset.
-- Implement EWMA.
-- Implement threshold and Rate of Change screening.
-- Train and evaluate Isolation Forest.
-- Train and evaluate Random Forest.
-- Implement sensor fusion.
-- Evaluate confidence score and decision logic.
-
-### Phase 7 — System Integration and Evaluation
+### Phase 6 — System Integration and Evaluation
 
 - Integrate firmware, Firebase, and Flutter.
 - Test automatic valve control.
@@ -764,7 +709,7 @@ If a physical test or manufacturer specification contradicts an assumption, upda
 8. Do not assume relay OFF always means valve CLOSED without checking valve type.
 9. Do not connect 12V directly to ESP32 GPIO or low-voltage pins.
 10. Do not connect sensor outputs exceeding the ESP32 ADC input range.
-11. Do not invent calibration values, thresholds, sensor weights, model accuracy, or experimental results.
+11. Do not invent calibration values, thresholds, or experimental results.
 12. All unverified hardware properties must remain documented as provisional.
 13. Update this specification when hardware verification or experimental results change the design.
 
