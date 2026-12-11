@@ -71,7 +71,7 @@ String makeTelemetryJson(const Readings &r, Decision decision, const char *reaso
   if (isfinite(r.ph)) data["ph"] = r.ph; else data["ph"] = nullptr;
   if (isfinite(r.tds)) data["tds"] = r.tds; else data["tds"] = nullptr;
   if (isfinite(r.temperature)) data["temperatureC"] = r.temperature; else data["temperatureC"] = nullptr;
-  if (isfinite(r.turbidityChangePercent)) data["turbidityRelativePercent"] = r.turbidityChangePercent; else data["turbidityRelativePercent"] = nullptr;
+  if (isfinite(r.turbidityKal)) data["turbidityKal"] = r.turbidityKal; else data["turbidityKal"] = nullptr;
   data["turbidityRaw"] = r.turbidityRaw;
   data["decision"] = decisionName(decision);
   data["operationMode"] = manualMode ? "MANUAL" : "AUTO";

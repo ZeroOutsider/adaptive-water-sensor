@@ -164,7 +164,7 @@ The firmware converts the averaged ADC reading directly to pH; no voltage-based 
 pH = 16.66318 - (0.00462373 × average ADC)
 ```
 
-Reported validation results are pH 4.01 read as 4.016 (difference +0.006) and pH 6.86 read as 6.874 (difference +0.014). The runtime decision band is pH 6.5-8.5; values below or above this band select `DELAY` and command both valves closed. Values above pH 6.86 are extrapolated from the supplied buffers; validate the upper part of the range with an alkaline buffer before relying on its accuracy. ADC rail readings are reported as unavailable. Do not assume accuracy over pH 0-14.
+Reported calibration-point validation results are pH 4.01 read as 4.016 (difference +0.006) and pH 6.86 read as 6.874 (difference +0.014). The nominal runtime pH band is 6.5-8.5. The supplied prototype-validation table reports pH MAE 0.09; this value is used as a decision tolerance: STORE from 6.59 to 8.41, DELAY in the bands 6.41-6.59 and 8.41-8.59, and REJECT below 6.41 or above 8.59. Values above pH 6.86 are extrapolated from the supplied buffers; validate the upper part of the range with an alkaline buffer before relying on its accuracy. ADC rail readings are reported as unavailable. Do not assume accuracy over pH 0-14.
 
 The calibrated numeric pH value is the sensor value intended for the existing Firebase `pH` field. The current serial-only firmware does not itself write to Firebase; this calibration does not add or change any Firebase paths or field names.
 
@@ -174,10 +174,10 @@ The firmware uses the following configurable operating limits:
 
 | Measurement | Configured limit | Basis and limitation |
 |---|---:|---|
-| pH | 6.5-8.5 | EPA secondary drinking-water range; aesthetic/operational guidance, not a health-based safety determination. |
-| TDS | 0-500 mg/L (approximately ppm in this firmware) | EPA secondary maximum contaminant level; aesthetic guidance, not a health-based limit. The main sketch uses the calibrated `TDS_FACTOR` of 0.8814 and DS18B20 temperature compensation. |
-| Turbidity relative ADC change | ≥ -10% | Local empirical decision rule against the clear-water baseline. Values below -10% select `DELAY`; values at or above -10%, including any positive value, pass the turbidity check. This is not NTU or a drinking-water safety limit. |
-| Temperature | No independent acceptance band | DS18B20 readings are used for TDS temperature compensation; a missing/invalid reading selects `DELAY`. |
+| pH | Nominal 6.5-8.5; MAE tolerance ±0.09 | STORE 6.59-8.41; boundary bands select DELAY; beyond 6.41-8.59 selects REJECT. The nominal EPA secondary range is aesthetic/operational guidance, not a health-based safety determination. |
+| TDS | Nominal 0-500 mg/L (approximately ppm); MAE tolerance ±12 ppm | STORE up to 488; 488-512 selects DELAY; above 512 selects REJECT. The nominal EPA secondary maximum is aesthetic guidance, not a health-based limit. Current firmware factor is 0.7882 with DS18B20 temperature compensation. |
+| Turbidity KAL | 0-49 clear; >49-75 cloudy; >75-150 very cloudy | Local empirical conversion; outside 0-150 selects DELAY, cloudy categories select REJECT. KAL is not NTU; the paper's <4 NTU and 1.8 NTU MAE require a calibrated KAL-to-NTU conversion before use. |
+| Temperature | No independent acceptance band | DS18B20 readings are used for pH electrode-slope and TDS compensation. |
 
 Source for pH and TDS guidance: [EPA Secondary Drinking Water Standards](https://www.epa.gov/sdwa/secondary-drinking-water-standards-guidance-nuisance-chemicals). These measurements alone cannot establish that water is potable; microbiological and other chemical hazards are not measured.
 

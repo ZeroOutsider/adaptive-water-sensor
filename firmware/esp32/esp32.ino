@@ -16,8 +16,8 @@ constexpr uint8_t PIN_PH = 34;
 constexpr uint8_t PIN_TURBIDITY = 35;
 constexpr uint8_t PIN_TDS = 32;
 constexpr uint8_t PIN_ONEWIRE = 4;
-constexpr uint8_t RELAY_STORAGE = 26; // IN1 / K1
-constexpr uint8_t RELAY_DRAIN = 27;   // IN2 / K2
+constexpr uint8_t RELAY_STORAGE = 25; // IN1 / K1
+constexpr uint8_t RELAY_DRAIN = 26;   // IN2 / K2
 
 // Provisional: verify the exact relay board without valve loads.
 constexpr bool RELAY_ACTIVE_LOW = true;
@@ -26,17 +26,22 @@ constexpr uint32_t HISTORY_INTERVAL_MS = 30000;
 constexpr uint32_t WIFI_RETRY_INTERVAL_MS = 10000;
 constexpr uint32_t SWITCH_DEADTIME_MS = 1000; // determine by hardware testing
 constexpr uint8_t TURBIDITY_SAMPLE_COUNT = 32;
-constexpr uint16_t TURBIDITY_BASELINE_RAW = 3847;
 constexpr uint16_t TURBIDITY_LOW_SIGNAL_ADC_MAX = 100;
 constexpr uint8_t PH_SAMPLE_COUNT = 100;
 constexpr uint16_t PH_SAMPLE_INTERVAL_US = 500;
 constexpr float PH_SLOPE = -0.00462373f;
 constexpr float PH_INTERCEPT = 16.66318f;
+constexpr float PH_CALIBRATION_TEMP_C = 25.0f;
 
-constexpr float TURBIDITY_DELAY_THRESHOLD_PERCENT = -10.0f;
+constexpr float TURBIDITY_CAL_ADC_OFFSET = 2717.6f;
+constexpr float TURBIDITY_CAL_ADC_PER_KAL = -18.189f;
 constexpr float TDS_FACTOR = 0.7882f;
 
-// pH and TDS are bounded; turbidity uses a local relative ADC baseline.
+// Decision tolerances from the supplied prototype validation table.
+constexpr float PH_VALIDATION_MAE = 0.09f;
+constexpr float TDS_VALIDATION_MAE_PPM = 12.0f;
+
+// Local limits; turbidity KAL is an empirical index, not NTU.
 constexpr float PH_MIN = 6.5f, PH_MAX = 8.5f;
 constexpr float TDS_MIN = 0.0f, TDS_MAX = 500.0f;
 }
@@ -51,11 +56,11 @@ struct Readings {
   bool phInDecisionRange;
   uint16_t phMinAdc, phMaxAdc;
   uint16_t turbidityRaw;
-  int turbidityDelta;
-  float turbidityChangePercent;
+  float turbidityKal;
   float turbidityVoltage, tdsVoltage;
 };
 enum class Decision { STORE, DELAY, REJECT };
+
 Decision currentDecision = Decision::DELAY;
 bool storageOpen = false;
 bool drainOpen = false;
@@ -155,13 +160,20 @@ float readVoltage(uint8_t pin) {
   return rawToVoltage(readAverageRaw(pin, 16));
 }
 
-float calculatePH(float averageAdc) {
-  return (Config::PH_SLOPE * averageAdc) + Config::PH_INTERCEPT;
+float calculatePH(float averageAdc, float temperatureC) {
+  if (!isfinite(temperatureC) || temperatureC <= -273.15f) return NAN;
+  const float phAtCalibrationTemperature =
+      (Config::PH_SLOPE * averageAdc) + Config::PH_INTERCEPT;
+  const float calibrationKelvin = Config::PH_CALIBRATION_TEMP_C + 273.15f;
+  const float sampleKelvin = temperatureC + 273.15f;
+  // Correct the electrode's Nernst slope relative to the calibration temperature.
+  return 7.0f + (phAtCalibrationTemperature - 7.0f) *
+      (calibrationKelvin / sampleKelvin);
 }
 
 void readPh(float &value, float &averageAdc, bool &adcValid,
             bool &inDecisionRange, uint16_t &minimumAdc,
-            uint16_t &maximumAdc) {
+            uint16_t &maximumAdc, float temperatureC) {
   value = NAN;
   averageAdc = NAN;
   adcValid = false;
@@ -186,7 +198,7 @@ void readPh(float &value, float &averageAdc, bool &adcValid,
     return;
   }
 
-  const float ph = calculatePH(averageAdc);
+  const float ph = calculatePH(averageAdc, temperatureC);
   if (isfinite(ph)) {
     value = ph;
     adcValid = true;
@@ -212,34 +224,32 @@ float calculateTDS(float voltage, float tempC) {
 }
 
 Readings readSensors() {
-  float phValue, phAverageAdc;
-  bool phAdcValid, phInDecisionRange;
-  uint16_t phMinAdc, phMaxAdc;
-  readPh(phValue, phAverageAdc, phAdcValid, phInDecisionRange,
-         phMinAdc, phMaxAdc);
-  const uint16_t turbidityRaw =
-      readAverageRaw(Config::PIN_TURBIDITY, Config::TURBIDITY_SAMPLE_COUNT);
-  const float turbidityV = rawToVoltage(turbidityRaw);
-  const float tdsV = readVoltage(Config::PIN_TDS);
-  const int turbidityDelta =
-      static_cast<int>(turbidityRaw) -
-      static_cast<int>(Config::TURBIDITY_BASELINE_RAW);
-  const float turbidityChangePercent =
-      100.0f * turbidityDelta / Config::TURBIDITY_BASELINE_RAW;
-
-  // Use the conversion started during the previous sample. Conversion is
-  // asynchronous, so it cannot hold up the 1-second control loop.
+  // Use the completed DS18B20 conversion for every temperature-dependent value
+  // in this sample, then immediately start the next asynchronous conversion.
   const float tempC = temperatureBus.getTempCByIndex(0);
   const float validTempC =
       (tempC == DEVICE_DISCONNECTED_C || !isfinite(tempC)) ? NAN : tempC;
   temperatureBus.requestTemperatures();
+
+  float phValue, phAverageAdc;
+  bool phAdcValid, phInDecisionRange;
+  uint16_t phMinAdc, phMaxAdc;
+  readPh(phValue, phAverageAdc, phAdcValid, phInDecisionRange,
+         phMinAdc, phMaxAdc, validTempC);
+  const uint16_t turbidityRaw =
+      readAverageRaw(Config::PIN_TURBIDITY, Config::TURBIDITY_SAMPLE_COUNT);
+  const float turbidityV = rawToVoltage(turbidityRaw);
+  const float tdsV = readVoltage(Config::PIN_TDS);
+  const float turbidityKal =
+      (static_cast<float>(turbidityRaw) - Config::TURBIDITY_CAL_ADC_OFFSET) /
+      Config::TURBIDITY_CAL_ADC_PER_KAL;
 
   return {
     phValue,
     calculateTDS(tdsV, validTempC),
     validTempC,
     phAverageAdc, phAdcValid, phInDecisionRange, phMinAdc, phMaxAdc,
-    turbidityRaw, turbidityDelta, turbidityChangePercent,
+    turbidityRaw, turbidityKal,
     turbidityV, tdsV
   };
 }
@@ -252,30 +262,40 @@ bool within(float value, float low, float high) {
 }
 
 Decision evaluate(const Readings &r, const char **reason) {
+  if (!isfinite(r.temperature)) {
+    *reason = "DS18B20 reading invalid or sensor disconnected";
+    return Decision::DELAY;
+  }
   if (!isfinite(r.ph)) {
-    *reason = "pH ADC reading unavailable";
+    *reason = "pH ADC reading unavailable or temperature compensation invalid";
     return Decision::DELAY;
   }
   if (!validRange(Config::PH_MIN, Config::PH_MAX)) {
     *reason = "pH decision limits not configured";
     return Decision::DELAY;
   }
-  if (!r.phInDecisionRange) {
-    *reason = "pH outside configured range (6.5-8.5)";
+  if (r.ph < Config::PH_MIN - Config::PH_VALIDATION_MAE ||
+      r.ph > Config::PH_MAX + Config::PH_VALIDATION_MAE) {
+    *reason = "pH outside safe range beyond validation tolerance";
+    return Decision::REJECT;
+  }
+  if (r.ph < Config::PH_MIN + Config::PH_VALIDATION_MAE ||
+      r.ph > Config::PH_MAX - Config::PH_VALIDATION_MAE) {
+    *reason = "pH in boundary validation-tolerance band; waiting for confirmation";
     return Decision::DELAY;
   }
-  if (!isfinite(r.temperature)) {
-    *reason = "DS18B20 reading invalid or sensor disconnected";
+  if (!isfinite(r.turbidityKal) || r.turbidityKal < 0.0f ||
+      r.turbidityKal > 150.0f) {
+    *reason = "Turbidity reading outside calibration range (0-150 KAL)";
     return Decision::DELAY;
   }
-  if (!isfinite(r.turbidityChangePercent)) {
-    *reason = "Turbidity baseline comparison invalid";
-    return Decision::DELAY;
+  if (r.turbidityKal > 75.0f) {
+    *reason = "Turbidity: sangat keruh (KAL > 75)";
+    return Decision::REJECT;
   }
-  if (r.turbidityChangePercent <
-      Config::TURBIDITY_DELAY_THRESHOLD_PERCENT) {
-    *reason = "Turbidity ADC is more than 10% below reference baseline";
-    return Decision::DELAY;
+  if (r.turbidityKal > 49.0f) {
+    *reason = "Turbidity: keruh (KAL 50-75)";
+    return Decision::REJECT;
   }
   if (!isfinite(r.tds)) {
     *reason = "TDS calculation invalid";
@@ -285,9 +305,13 @@ Decision evaluate(const Readings &r, const char **reason) {
     *reason = "Decision limits not configured";
     return Decision::DELAY;
   }
-  if (!within(r.tds, Config::TDS_MIN, Config::TDS_MAX)) {
-    *reason = "Reading outside configured limits";
+  if (r.tds > Config::TDS_MAX + Config::TDS_VALIDATION_MAE_PPM) {
+    *reason = "TDS outside configured limit beyond validation tolerance";
     return Decision::REJECT;
+  }
+  if (r.tds > Config::TDS_MAX - Config::TDS_VALIDATION_MAE_PPM) {
+    *reason = "TDS in boundary validation-tolerance band; waiting for confirmation";
+    return Decision::DELAY;
   }
   *reason = "All readings are within configured limits";
   return Decision::STORE;
@@ -373,12 +397,16 @@ void setup() {
   Serial.println("Both valves start commanded CLOSED.");
   Serial.println("Verify relay polarity and GPIO voltage compatibility before connecting valve loads.");
   Serial.println("pH decision range: 6.5-8.5; outside this range both valves stay closed.");
+  Serial.printf("Decision tolerance bands: pH +/-%.2f; TDS +/-%.0f ppm.\n",
+                Config::PH_VALIDATION_MAE,
+                Config::TDS_VALIDATION_MAE_PPM);
+  Serial.printf("pH electrode-slope compensation uses DS18B20, referenced to %.1f C.\n",
+                Config::PH_CALIBRATION_TEMP_C);
   Serial.printf("TDS conversion uses calibrated factor %.4f and DS18B20 temperature compensation.\n",
                 Config::TDS_FACTOR);
-  Serial.printf("Turbidity DELAY threshold: below %.1f%% of reference ADC baseline.\n",
-                Config::TURBIDITY_DELAY_THRESHOLD_PERCENT);
-  Serial.printf("Turbidity reference baseline: ADC=%u\n",
-                static_cast<unsigned int>(Config::TURBIDITY_BASELINE_RAW));
+  Serial.printf("Turbidity calibration: KAL=(ADC-%.1f)/%.3f; calibrated range 0-150 KAL.\n",
+                Config::TURBIDITY_CAL_ADC_OFFSET,
+                Config::TURBIDITY_CAL_ADC_PER_KAL);
 }
 
 void loop() {
@@ -411,18 +439,14 @@ void loop() {
     manualOverride = !remoteReturnToAuto;
   }
 
-  // A one-shot manual decision is honored for this sample, then AUTO resumes.
+  // MANUAL follows app commands. An AUTO/DELAY one-time choice is applied
+  // for this sample only; the normal rule-based AUTO decision resumes next sample.
   if (remoteDecision >= 0 && remoteReturnToAuto) {
-    currentReason = "One-time manual command from AquaSense app";
+    currentReason = "One-time user choice from AUTO/DELAY";
     applyDecision(manualDecision);
-    manualOverride = false;
   } else if (manualOverride) {
     currentReason = "Manual command from AquaSense app";
     applyDecision(manualDecision);
-  } else if (automaticDecision != Decision::STORE) {
-    manualOverride = false;
-    currentReason = automaticReason;
-    applyDecision(automaticDecision);
   } else {
     currentReason = automaticReason;
     applyDecision(automaticDecision);
@@ -448,12 +472,13 @@ void loop() {
                   phEstimatedVoltage, r.ph,
                   r.phInDecisionRange ? "ADC_OK_IN_DECISION_RANGE" : "ADC_OK_OUTSIDE_DECISION_RANGE");
   } else if (isfinite(r.phAverageAdc)) {
-    Serial.printf("pH GPIO=%u | n=%u | ADC min=%u max=%u avg=%.2f | V_est=%.3f V | status=ADC_RAIL",
+    Serial.printf("pH GPIO=%u | n=%u | ADC min=%u max=%u avg=%.2f | V_est=%.3f V | status=%s",
                   static_cast<unsigned int>(Config::PIN_PH),
                   static_cast<unsigned int>(Config::PH_SAMPLE_COUNT),
                   static_cast<unsigned int>(r.phMinAdc),
                   static_cast<unsigned int>(r.phMaxAdc), r.phAverageAdc,
-                  phEstimatedVoltage);
+                  phEstimatedVoltage,
+                  isfinite(r.temperature) ? "ADC_RAIL" : "DS18B20_UNAVAILABLE");
   } else {
     Serial.printf("pH GPIO=%u | n=%u | status=ADC_READ_ERROR",
                   static_cast<unsigned int>(Config::PIN_PH),
@@ -461,11 +486,12 @@ void loop() {
   }
   Serial.println();
 
-  Serial.printf("Turbidity ADC relatif (bukan NTU): %+.1f%% | ADC=%u (%.3f V) | baseline=%u | delta=%+d counts",
-                r.turbidityChangePercent,
-                static_cast<unsigned int>(r.turbidityRaw), r.turbidityVoltage,
-                static_cast<unsigned int>(Config::TURBIDITY_BASELINE_RAW),
-                r.turbidityDelta);
+  Serial.printf("Kekeruhan: %.1f KAL (%s; belum dikompensasi suhu; bukan NTU) | ADC=%u (%.3f V)",
+                r.turbidityKal,
+                r.turbidityKal < 0.0f || r.turbidityKal > 150.0f ? "di luar kalibrasi" :
+                    r.turbidityKal <= 49.0f ? "Air jernih" :
+                    r.turbidityKal <= 75.0f ? "Keruh" : "Sangat keruh",
+                static_cast<unsigned int>(r.turbidityRaw), r.turbidityVoltage);
   if (r.turbidityRaw <= Config::TURBIDITY_LOW_SIGNAL_ADC_MAX) {
     Serial.print(" | PERIKSA: sinyal ADC sangat rendah, cek AO/kabel/catu daya");
   }

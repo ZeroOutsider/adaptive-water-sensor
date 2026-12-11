@@ -3,6 +3,8 @@ import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/material.dart';
 
 const useFirebase = bool.fromEnvironment('USE_FIREBASE', defaultValue: true);
+const firebaseDatabaseUrl =
+    'https://adaptivewatersensor-default-rtdb.asia-southeast1.firebasedatabase.app';
 const deviceId = 'AWS-ESP32-01';
 const devicePath = 'devices/$deviceId';
 const teal = Color(0xFF087E83),
@@ -11,6 +13,7 @@ const teal = Color(0xFF087E83),
 const muted = Color(0xFF71838C),
     line = Color(0xFFE5EDF0),
     canvas = Color(0xFFF3F7F8);
+FirebaseDatabase? aquaDatabase;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,6 +22,10 @@ Future<void> main() async {
     try {
       // Android reads the Firebase project options from android/app/google-services.json.
       await Firebase.initializeApp();
+      aquaDatabase = FirebaseDatabase.instanceFor(
+        app: Firebase.app(),
+        databaseURL: firebaseDatabaseUrl,
+      );
     } catch (e) {
       error = e.toString();
     }
@@ -26,9 +33,17 @@ Future<void> main() async {
   runApp(AquaSenseApp(firebaseReady: useFirebase && error == null));
 }
 
-class AquaSenseApp extends StatelessWidget {
+class AquaSenseApp extends StatefulWidget {
   const AquaSenseApp({super.key, required this.firebaseReady});
   final bool firebaseReady;
+
+  @override
+  State<AquaSenseApp> createState() => _AquaSenseAppState();
+}
+
+class _AquaSenseAppState extends State<AquaSenseApp> {
+  bool loggedIn = false;
+
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'AquaSense',
@@ -43,13 +58,80 @@ class AquaSenseApp extends StatelessWidget {
         elevation: 0,
       ),
     ),
-    home: HomePage(firebaseReady: firebaseReady),
+    home: loggedIn
+        ? HomePage(
+            firebaseReady: widget.firebaseReady,
+            onLogout: () => setState(() => loggedIn = false),
+          )
+        : LoginPage(onLogin: () => setState(() => loggedIn = true)),
+  );
+}
+
+class LoginPage extends StatelessWidget {
+  const LoginPage({super.key, required this.onLogin});
+  final VoidCallback onLogin;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    body: SafeArea(
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Container(
+                  width: 76,
+                  height: 76,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFDFF3EF),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: const Icon(
+                    Icons.water_drop_outlined,
+                    color: teal,
+                    size: 42,
+                  ),
+                ),
+                const SizedBox(height: 20),
+                const Text(
+                  'AquaSense',
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 27,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Pemantauan kualitas air',
+                  style: TextStyle(color: muted, fontSize: 14),
+                ),
+                const SizedBox(height: 30),
+                SizedBox(
+                  width: double.infinity,
+                  height: 52,
+                  child: FilledButton.icon(
+                    onPressed: onLogin,
+                    icon: const Icon(Icons.login),
+                    label: const Text('Login'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    ),
   );
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, required this.firebaseReady});
+  const HomePage({super.key, required this.firebaseReady, required this.onLogout});
   final bool firebaseReady;
+  final VoidCallback onLogout;
   @override
   State<HomePage> createState() => _HomePageState();
 }
@@ -57,7 +139,7 @@ class HomePage extends StatefulWidget {
 class _HomePageState extends State<HomePage> {
   int page = 0;
   bool sending = false;
-  DatabaseReference get root => FirebaseDatabase.instance.ref(devicePath);
+  DatabaseReference get root => aquaDatabase!.ref(devicePath);
 
   void toast(String text) {
     ScaffoldMessenger.of(context)
@@ -70,8 +152,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> sendMode(
     String mode,
     bool online, {
-    bool returnToAuto = false,
     bool confirm = true,
+    bool returnToAuto = false,
   }) async {
     if (!widget.firebaseReady) {
       toast('Firebase belum terhubung. Periksa koneksi aplikasi.');
@@ -141,6 +223,18 @@ class _HomePageState extends State<HomePage> {
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 18,
+        actions: page == 0
+            ? [
+                Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: TextButton.icon(
+                    onPressed: widget.onLogout,
+                    icon: const Icon(Icons.logout, size: 17),
+                    label: const Text('Logout'),
+                  ),
+                ),
+              ]
+            : null,
         title: Row(
           children: [
             Container(
@@ -226,7 +320,9 @@ class Reading {
     this.turbidity,
     this.temp,
     this.mode = 'DELAY',
-    this.operationMode = 'AUTO',
+    this.operationMode = 'UNKNOWN',
+    this.hasValidDecision = false,
+    this.hasValidOperationMode = false,
     this.message = '',
     this.storeOpen = false,
     this.drainOpen = false,
@@ -235,6 +331,7 @@ class Reading {
   final double? ph, tds, turbidity, temp;
   final String mode, message;
   final String operationMode;
+  final bool hasValidDecision, hasValidOperationMode;
   final bool storeOpen, drainOpen;
   final int? time;
   factory Reading.from(Object? value) {
@@ -243,20 +340,29 @@ class Reading {
     final valves = map['valves'] is Map ? map['valves'] as Map : const {};
     bool open(Object? v) => v == true || '$v'.toLowerCase() == 'open';
     final rawTime = map['timestamp'] ?? map['updatedAt'];
+    final rawDecision = map['decision'] ?? map['status'];
+    final decision = normaliseMode(rawDecision);
+    final rawOperationMode = (map['operationMode']?.toString() ?? '').toUpperCase();
     return Reading(
       ph: n(map['ph'] ?? map['pH']),
       tds: n(map['tds'] ?? map['tdsPpm']),
-      turbidity: n(
-        map['turbidityRelativePercent'] ??
-            map['turbidityChangePercent'] ??
-            map['turbidityRelative'],
-      ),
+      // Old history includes the raw ADC too, so convert it with the active
+      // calibration instead of presenting its former relative percentage as KAL.
+      turbidity: n(map['turbidityKal']) ??
+          (n(map['turbidityRaw']) == null
+              ? null
+              : (n(map['turbidityRaw'])! - 2717.6) / -18.189),
       temp: n(map['temperatureC'] ?? map['temperature'] ?? map['tempC']),
-      mode: normaliseMode(map['decision'] ?? map['status']),
-      operationMode:
-          '${map['operationMode'] ?? 'AUTO'}'.toUpperCase() == 'MANUAL'
-          ? 'MANUAL'
-          : 'AUTO',
+      mode: decision,
+      hasValidDecision: const {'STORE', 'REJECT', 'DELAY'}.contains(
+        rawDecision?.toString().toUpperCase() ?? '',
+      ),
+      operationMode: const {'AUTO', 'MANUAL'}.contains(rawOperationMode)
+          ? rawOperationMode
+          : 'UNKNOWN',
+      hasValidOperationMode: const {'AUTO', 'MANUAL'}.contains(
+        rawOperationMode,
+      ),
       message: '${map['message'] ?? map['reason'] ?? ''}',
       storeOpen: open(valves['storage']),
       drainOpen: open(valves['drain']),
@@ -266,9 +372,12 @@ class Reading {
   static Reading get demo => Reading(
     ph: 6.42,
     tds: 186,
-    turbidity: -4.8,
+    turbidity: 39.6,
     temp: 27.1,
     mode: 'DELAY',
+    operationMode: 'AUTO',
+    hasValidDecision: true,
+    hasValidOperationMode: true,
     message: 'pH di luar rentang target',
     time: DateTime.now().millisecondsSinceEpoch,
   );
@@ -332,7 +441,7 @@ class DashboardPage extends StatefulWidget {
 
 class _DashboardPageState extends State<DashboardPage> {
   bool _autoDelayRequested = false;
-  bool _autoFallbackActive = false;
+  bool _autoDelayChoicePending = false;
 
   @override
   Widget build(BuildContext context) {
@@ -363,17 +472,44 @@ class _DashboardPageState extends State<DashboardPage> {
   }
 
   void _handleAutoDelay(Reading data, bool online) {
-    if (data.mode != 'DELAY') {
+    const oneTimeMessage = 'One-time user choice from AUTO/DELAY';
+    final ageMs = data.time == null
+        ? null
+        : DateTime.now().millisecondsSinceEpoch - data.time!;
+    final telemetryFresh = ageMs != null && ageMs >= 0 && ageMs <= 10000;
+    if (online &&
+        telemetryFresh &&
+        data.hasValidDecision &&
+        data.hasValidOperationMode &&
+        data.operationMode == 'AUTO' &&
+        data.mode != 'DELAY' &&
+        data.message != oneTimeMessage) {
       _autoDelayRequested = false;
-      _autoFallbackActive = false;
+      _autoDelayChoicePending = false;
+    }
+    if (!online ||
+        !telemetryFresh ||
+        !data.hasValidDecision ||
+        !data.hasValidOperationMode ||
+        data.operationMode != 'AUTO' ||
+        data.mode != 'DELAY' ||
+        data.message == oneTimeMessage ||
+        _autoDelayRequested) {
       return;
     }
-    if (!online || data.operationMode != 'AUTO' || _autoDelayRequested) return;
     _autoDelayRequested = true;
-    _autoFallbackActive = true;
+    _autoDelayChoicePending = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) widget.onCommand('MANUAL', online, confirm: false);
     });
+  }
+
+  void _sendValveDecision(String mode, bool online) {
+    final oneShot = _autoDelayChoicePending;
+    if (oneShot) {
+      setState(() => _autoDelayChoicePending = false);
+    }
+    widget.onDecision(mode, online, oneShot);
   }
 
   Widget _error(String text) => Center(
@@ -434,25 +570,34 @@ class _DashboardPageState extends State<DashboardPage> {
             value: fmt(data.ph, 2),
             unit: 'pH',
             icon: Icons.science_outlined,
-            note: data.ph != null && (data.ph! < 6.5 || data.ph! > 8.5)
-                ? 'Di luar target 6,5–8,5'
-                : 'Target 6,5–8,5',
-            alert: data.ph != null && (data.ph! < 6.5 || data.ph! > 8.5),
+            note: data.ph == null
+                ? 'Batas aman 6,5–8,5'
+                : data.ph! < 6.41 || data.ph! > 8.59
+                ? 'Di luar batas + toleransi ±0,09'
+                : data.ph! < 6.59 || data.ph! > 8.41
+                ? 'Dekat batas · toleransi ±0,09'
+                : 'Aman · toleransi ±0,09',
+            alert: data.ph != null &&
+                (data.ph! < 6.59 || data.ph! > 8.41),
           ),
           SensorCard(
             title: 'TDS',
             value: fmt(data.tds),
             unit: 'ppm',
             icon: Icons.grain,
-            note: data.tds != null && data.tds! > 500
-                ? 'Melebihi ambang 500 ppm'
-                : 'Ambang sistem 500 ppm',
-            alert: data.tds != null && data.tds! > 500,
+            note: data.tds == null
+                ? 'Batas sistem 500 ppm'
+                : data.tds! > 512
+                ? 'Di atas batas + toleransi 12 ppm'
+                : data.tds! > 488
+                ? 'Dekat batas · toleransi 12 ppm'
+                : 'Aman · toleransi 12 ppm',
+            alert: data.tds != null && data.tds! > 488,
           ),
           SensorCard(
-            title: 'Kekeruhan relatif',
+            title: 'Kekeruhan',
             value: fmt(data.turbidity),
-            unit: '%',
+            unit: 'KAL',
             icon: Icons.blur_on,
             note: 'Dibanding acuan air jernih',
           ),
@@ -473,7 +618,9 @@ class _DashboardPageState extends State<DashboardPage> {
               title: 'Kontrol katup',
               subtitle: 'Pilih satu status aliran',
               trailing: FilledButton.tonalIcon(
-                onPressed: online && !widget.sending
+                onPressed: online &&
+                        !widget.sending &&
+                        data.hasValidOperationMode
                     ? () => widget.onCommand(
                         data.operationMode == 'MANUAL' ? 'AUTO' : 'MANUAL',
                         online,
@@ -485,7 +632,11 @@ class _DashboardPageState extends State<DashboardPage> {
                       : Icons.auto_mode,
                 ),
                 label: Text(
-                  data.operationMode == 'MANUAL' ? 'MANUAL' : 'OTOMATIS',
+                  data.operationMode == 'UNKNOWN'
+                      ? 'MENUNGGU'
+                      : data.operationMode == 'MANUAL'
+                      ? 'MANUAL'
+                      : 'OTOMATIS',
                 ),
                 style: FilledButton.styleFrom(
                   foregroundColor: data.operationMode == 'MANUAL'
@@ -509,12 +660,11 @@ class _DashboardPageState extends State<DashboardPage> {
               disabledLabel: data.operationMode == 'MANUAL'
                   ? 'Offline'
                   : 'Otomatis',
-              onTap: (mode) =>
-                  widget.onDecision(mode, online, _autoFallbackActive),
+              onTap: (mode) => _sendValveDecision(mode, online),
             ),
             const SizedBox(height: 10),
             const HelperNote(
-              'Perintah aktif saat ESP32 online. Kedua katup tidak dibuka bersamaan.',
+              'Manual mengikuti perintah aplikasi sampai Otomatis dipilih. Sensor mengambil alih kembali di mode Otomatis; kedua katup tidak dibuka bersamaan.',
             ),
           ],
         ),
@@ -1133,8 +1283,8 @@ class _HistoryPageState extends State<HistoryPage> {
                       Row(
                         children: [
                           _HistoryMetric(
-                            'Kekeruhan relatif',
-                            '${fmt(r.turbidity)}%',
+                            'Kekeruhan',
+                            '${fmt(r.turbidity)} KAL',
                           ),
                           _HistoryMetric('Suhu air', '${fmt(r.temp)} °C'),
                         ],
@@ -1204,7 +1354,7 @@ class _HistoryAverage extends StatelessWidget {
         const SizedBox(height: 8),
         Row(
           children: [
-            _HistoryMetric('Kekeruhan relatif', '${avg((r) => r.turbidity)}%'),
+            _HistoryMetric('Kekeruhan', '${avg((r) => r.turbidity)} KAL'),
             _HistoryMetric('Suhu air', '${avg((r) => r.temp)} °C'),
           ],
         ),
@@ -1337,7 +1487,7 @@ class _SelectedReadout extends StatelessWidget {
     final values = <String, (String, String)>{
       'ph': ('pH', '${fmt(reading.ph, 2)} pH'),
       'tds': ('TDS', '${fmt(reading.tds)} ppm'),
-      'turbidity': ('Kekeruhan', '${fmt(reading.turbidity)}%'),
+      'turbidity': ('Kekeruhan', '${fmt(reading.turbidity)} KAL'),
       'temp': ('Suhu', '${fmt(reading.temp)} °C'),
     };
     final shown = [highlighted];
@@ -1541,7 +1691,7 @@ class _CombinedSensorPainter extends CustomPainter {
   String _axisValue(double value, String key) => switch (key) {
     'ph' => value.toStringAsFixed(2),
     'tds' => '${value.toStringAsFixed(0)} ppm',
-    'turbidity' => '${value.toStringAsFixed(1)}%',
+    'turbidity' => '${value.toStringAsFixed(1)} KAL',
     _ => '${value.toStringAsFixed(1)}°C',
   };
 }
@@ -1957,7 +2107,7 @@ class SettingsPage extends StatelessWidget {
             ),
             SizedBox(height: 8),
             Text(
-              'Aplikasi menampilkan data dan kontrol katup langsung dari Firebase. Login tidak diperlukan.',
+              'Login dan Logout hanya mengatur sesi tampilan di HP ini. Semua HP tetap memakai data dan kontrol Firebase yang sama.',
               style: TextStyle(color: muted, fontSize: 10, height: 1.5),
             ),
           ],
